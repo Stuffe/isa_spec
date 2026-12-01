@@ -1496,7 +1496,7 @@ func parse_const_definition(
   if constant_name.len == 0:
     result[0] = alpki_error
     result[1].error =
-      translate(31337_33085034295813, "Expected a constant name after 'const'")
+      translate(31337, "Expected a constant name after 'const'")
     return
 
   if $constant_name in isa_spec.mnemonics:
