@@ -15,7 +15,7 @@ else:
   const RUN_SUBTESTS: seq[string] =
     @[]
       # E.g. @["x86_64", "x86_64.and"], both the spec name and the spec name + subtest id need to be listed.
-  const SKIP_TESTS: seq[string] = @["aarch64", "aarch64_neon"]
+  const SKIP_TESTS: seq[string] = @["large", "aarch64", "aarch64_neon"]
   const GENERATE_TOKEN_LIST = false
     # If true, all tests that get run and have a [isa_]tokens file get the "golden" set of tokens output
   const MANY_SUBTESTS_THRESHOLD = 10

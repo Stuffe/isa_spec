@@ -1,7 +1,7 @@
 import
   std/[
-    algorithm, bitops, deques, options, os, parseutils, sequtils, setutils, strformat,
-    strutils, tables,
+    algorithm, bitops, deques, options, os, parseutils, sequtils, sets, setutils,
+    strformat, strutils, tables,
   ]
 import expressions, label_prefix_trie, parse, translations, types
 
@@ -1446,6 +1446,13 @@ func parse_label_declaration(
     result[0] = alpki_dont_care
     return
 
+  if $label in isa_spec.mnemonics:
+    result[0] = alpki_error
+    result[1].error = translate(
+      31337, "Label '{name}' shadows an instruction mnemonic", ("name", label)
+    )
+    return
+
   if label in sources[^1].defines or label in sources[^1].labels:
     result[0] = alpki_error
     result[1].error = translate(
@@ -1488,7 +1495,17 @@ func parse_const_definition(
   let constant_name = get_identifier(sources[^1].s, tk = tk_const)
   if constant_name.len == 0:
     result[0] = alpki_error
-    result[1].error = translate(31337_33085034295813, "Expected a constant name")
+    result[1].error =
+      translate(31337_33085034295813, "Expected a constant name after 'const'")
+    return
+
+  if $constant_name in isa_spec.mnemonics:
+    result[0] = alpki_error
+    result[1].error = translate(
+      31337,
+      "Constant '{name}' shadows an instruction mnemonic",
+      ("name", constant_name),
+    )
     return
 
   isa_spec.skip_whitespaces(sources[^1].s)
@@ -2591,7 +2608,15 @@ func decode(
       var s_description = decoder.description.replace("[", "\\[")
       for part in decoder.syntax:
         case part.kind
-        of sk_fixed_identifier, sk_fixed_number, sk_fixed_string, sk_fixed_separator:
+        of sk_fixed_identifier, sk_fixed_number, sk_fixed_string:
+          when is_bb_code:
+            s_inst &= part.text.replace("[", "\\[")
+          else:
+            s_inst &= part.text
+        of sk_fixed_separator:
+          if s_inst.len > 0 and part.text == ",":
+            s_inst.set_len(s_inst.len - 1)
+
           when is_bb_code:
             s_inst &= part.text.replace("[", "\\[")
           else:
@@ -2649,6 +2674,11 @@ func decode(
             break BLK_EVAL_PATH
         of sk_pattern:
           assert false
+
+        s_inst &= ' '
+
+      if s_inst.len > 0:
+        s_inst.set_len(s_inst.len - 1)
 
       return (
         instruction: s_inst,

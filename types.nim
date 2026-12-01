@@ -442,7 +442,6 @@ type IsaSpec* = object
   endianness*: Endianness
   field_types*: Table[FieldKind, FieldType]
   mnemonics*: HashSet[string]
-  field_names*: HashSet[string]
   instructions*: seq[InstructionUnbranched]
   instruction_hashes*: Table[uint64, seq[int]]
   patterns*: seq[ParametrizedPattern]

@@ -39,7 +39,7 @@ template check[T](obj: WithError[T], err_mod: untyped): untyped =
 const ASM_ID_FIRST = {'a' .. 'z', 'A' .. 'Z', '_'}
 const ASM_ID_NEXT = ASM_ID_FIRST + {'0' .. '9', '.'}
 const NUMBER_FIRST = {'0' .. '9'}
-const NON_SEPARATOR_FIRST = {'\0', '\n'} + ASM_ID_FIRST + NUMBER_FIRST + QUOTES
+const NON_SEPARATOR_FIRST = {'\0', '\n'} + ASM_ID_FIRST + NUMBER_FIRST
 
 func skip_asm_comment(
     s: var StreamSlice,
@@ -290,7 +290,10 @@ func get_instruction_syntax_hashes(
           ltk_separator.ord)
         for hash in old_ret:
           ret.incl(
-            (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + TK_BITS + TK_BITS + 8) mod 64)
+            (
+              hash[0] xor value.rotateLeftBits(hash[1]),
+              (hash[1] + TK_BITS + TK_BITS + 8) mod 64,
+            )
           )
     of sk_pattern:
       let old_ret = ret
@@ -830,7 +833,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
   )
 
 func parse_section_pattern(
-    s: var StreamSlice, isa_spec: var IsaSpec
+    s: var StreamSlice, isa_spec: var IsaSpec, field_names: HashSet[string]
 ): WithError[seq[PatternMetadata]] =
   if not matches(s, "[patterns]", tk = tk_header):
     return
@@ -921,9 +924,8 @@ func parse_section_pattern(
     var inst: InstructionPattern
     var decoders: Option[seq[InstructionDecoder]]
     check(parse_instruction_syntax(s, inst, decoders, isa_spec, result[1]))
-    result[1][^1].hashes = get_instruction_syntax_hashes(
-      inst.syntax, inst.operands, isa_spec.field_names, result[1]
-    )
+    result[1][^1].hashes =
+      get_instruction_syntax_hashes(inst.syntax, inst.operands, field_names, result[1])
 
     var text: string
     var texts: seq[string]
@@ -2030,7 +2032,10 @@ func parse_instruction_def*(
   result[1] = inst
 
 func parse_instruction_def(
-    s: var StreamSlice, isa_spec: var IsaSpec, patterns: seq[PatternMetadata]
+    s: var StreamSlice,
+    isa_spec: var IsaSpec,
+    field_names: HashSet[string],
+    patterns: seq[PatternMetadata],
 ): WithError[Nothing] =
   let num_decoder_old =
     if isa_spec.instruction_decoders.is_some():
@@ -2046,9 +2051,8 @@ func parse_instruction_def(
   var op_names = get_syntax_operand_names(inst)
   var (is_labels, is_patterns) = get_syntax_operand_labels_n_patterns(inst)
 
-  let hashes = get_instruction_syntax_hashes(
-    inst.syntax, inst.operands, isa_spec.field_names, patterns
-  )
+  let hashes =
+    get_instruction_syntax_hashes(inst.syntax, inst.operands, field_names, patterns)
   let inst_index = isa_spec.instructions.len
   for hash in hashes:
     let hash = hash.hash
@@ -2215,6 +2219,7 @@ func parse_isa_spec_inner(
     result[1].spec.field_types[fk_simm_1.succ(i - 1)] =
       FieldType(name: "", bit_length: i)
 
+  var field_names: HashSet[string]
   if matches(s, "[fields]", tk = tk_header):
     if not skip_newlines(s):
       error(translate(31337_72620639818015, "Expected newline after section header"))
@@ -2257,9 +2262,9 @@ func parse_isa_spec_inner(
         if field_name.len == 0:
           if peek(s) == '\n':
             break
-          error(translate(31337_68587613470552, "Expected a field value name"))
+          error(translate(31337_68587613470552, "Only letters and '_' can be used in field names."))
 
-        result[1].spec.field_names.incl($field_name)
+        field_names.incl($field_name)
 
         skip_whitespaces(s)
 
@@ -2321,7 +2326,7 @@ func parse_isa_spec_inner(
           )
         )
 
-  let patterns = check(parse_section_pattern(s, result[1].spec))
+  let patterns = check(parse_section_pattern(s, result[1].spec, field_names))
 
   if not matches(s, "[instructions]", tk = tk_header):
     error(translate(31337_25123045290962, "Expected the [instructions] header here"))
@@ -2334,7 +2339,8 @@ func parse_isa_spec_inner(
 
   while peek(s) != '\0':
     add_token(s, tk_new_instruction)
-    let (error_message, _) = parse_instruction_def(s, result[1].spec, patterns)
+    let (error_message, _) =
+      parse_instruction_def(s, result[1].spec, field_names, patterns)
     if error_message != "":
       error(error_message)
 
@@ -2343,14 +2349,12 @@ func parse_isa_spec_inner(
 
   for inst in result[1].spec.instructions:
     for syntax in inst.syntax:
-      if syntax.kind == sk_fixed_identifier and
-          syntax.text notin result[1].spec.field_names:
+      if syntax.kind == sk_fixed_identifier and syntax.text notin field_names:
         result[1].spec.mnemonics.incl(syntax.text)
 
   for pattern in result[1].spec.patterns:
     for syntax in pattern.inst.syntax:
-      if syntax.kind == sk_fixed_identifier and
-          syntax.text notin result[1].spec.field_names:
+      if syntax.kind == sk_fixed_identifier and syntax.text notin field_names:
         result[1].spec.mnemonics.incl(syntax.text)
 
   if with_tokens:
