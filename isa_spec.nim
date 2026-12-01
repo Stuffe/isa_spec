@@ -356,7 +356,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
         if identifier.len > 0:
           if not result[1]:
             result[0] = translate(
-              31337, "Expected whitespace between tokens in instruction definition"
+              31337_30780254523219, "Expected whitespace between tokens in instruction definition"
             )
             return
 
@@ -513,18 +513,18 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
                 let parameter_name = get_identifier(s, tk = tk_pattern_variable_ref)
                 expect(
                   parameter_name.len > 0,
-                  translate(31337, "Expected a parameter name after '{'"),
+                  translate(31337_87769100855114, "Expected a parameter name after '{'"),
                 )
                 expect(
                   matches(s, '}', tk = tk_bracket),
-                  translate(31337, "Expected a '}' after the parameter name"),
+                  translate(31337_50370828851088, "Expected a '}' after the parameter name"),
                 )
 
                 let parameter_index = patterns[^1].parameter_names.find(parameter_name)
                 expect(
                   parameter_index != -1,
                   translate(
-                    31337,
+                    31337_74168743156408,
                     "Parameter '{parameter_name}' not defined",
                     ("parameter_name", parameter_name),
                   ),
@@ -533,7 +533,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
                 expect(
                   patterns[^1].field_parameters[parameter_index],
                   translate(
-                    31337,
+                    31337_82566906414673,
                     "Non-Field parameter '{parameter_name}' can only be interpolated inside a string",
                     ("parameter_name", parameter_name),
                   ),
@@ -564,7 +564,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               expect(
                 quote in QUOTES,
                 translate(
-                  31337, "Expected either a String or a Field for pattern argument"
+                  31337_59362610636208, "Expected either a String or a Field for pattern argument"
                 ),
               )
               var text: string
@@ -596,7 +596,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
 
               expect(
                 matches(s, quote, tk = tk_string),
-                translate(31337, "Expected a closing quote for String pattern argument"),
+                translate(31337_68406395954377, "Expected a closing quote for String pattern argument"),
               )
 
               inst.string_interpolations.add((texts, parameter_indexes))
@@ -613,7 +613,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               if field_kind in {fk_label, fk_imm_0 .. fk_simm_64}:
                 error(
                   translate(
-                    31337, "Only user-defined fields are allowed as pattern argument."
+                    31337_72897743323410, "Only user-defined fields are allowed as pattern argument."
                   )
                 )
 
@@ -657,7 +657,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
 
             error(
               translate(
-                31337,
+                31337_79163279830898,
                 "Pattern with {pattern_name}({paramater_signature}) signature not defined",
                 ("pattern_name", pattern_name),
                 ("paramater_signature", paramater_signature),
@@ -698,18 +698,18 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               let parameter_name = get_identifier(s, tk = tk_pattern_variable_ref)
               expect(
                 parameter_name.len > 0,
-                translate(31337, "Expected a parameter name after '{'"),
+                translate(31337_37311048314944, "Expected a parameter name after '{'"),
               )
               expect(
                 matches(s, '}', tk = tk_bracket),
-                translate(31337, "Expected a '}' after the parameter name"),
+                translate(31337_75143826282886, "Expected a '}' after the parameter name"),
               )
 
               let parameter_index = patterns[^1].parameter_names.find(parameter_name)
               expect(
                 parameter_index != -1,
                 translate(
-                  31337,
+                  31337_31532235681768,
                   "Parameter '{parameter_name}' not defined",
                   ("parameter_name", parameter_name),
                 ),
@@ -718,7 +718,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               expect(
                 patterns[^1].field_parameters[parameter_index],
                 translate(
-                  31337,
+                  31337_68308220547432,
                   "Non-Field parameter '{parameter_name}' can only be interpolated inside a string",
                   ("parameter_name", parameter_name),
                 ),
@@ -822,7 +822,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
   while matches(s, '%'):
     expect(
       has_trailing_ws,
-      translate(31337, "Expected whitespace between tokens in instruction definition"),
+      translate(31337_17225442202590, "Expected whitespace between tokens in instruction definition"),
     )
     check(parse_operand_syntax(s, inst, decoders, isa_spec, patterns))
     has_trailing_ws = check(parse_fixed_syntaxs(s, inst.syntax, false))
@@ -903,7 +903,7 @@ func parse_section_pattern(
 
         expect(
           matches(s, "Field", tk = tk_keyword),
-          translate(31337, "Expected keyword Field after ':'"),
+          translate(31337_60524651734723, "Expected keyword Field after ':'"),
         )
 
         # This parameter is a field, to be used in the syntax line
@@ -945,7 +945,7 @@ func parse_section_pattern(
             if is_fields[parameter_index]:
               error(
                 translate(
-                  31337, "Field parameters cannot be used outside of the syntax line"
+                  31337_61819473769284, "Field parameters cannot be used outside of the syntax line"
                 )
               )
 

@@ -841,7 +841,7 @@ func parse_instruction_syntax_part(
               let (err, jump_distance) = parse_signed(token_1.text)
               if err != "":
                 best_err.merge(
-                  translate(31337, "Expected a number after '.' for relative address"),
+                  translate(31337_12727889918296, "Expected a number after '.' for relative address"),
                   operand_index,
                 )
                 break BLK_OUTER
@@ -1449,7 +1449,7 @@ func parse_label_declaration(
   if $label in isa_spec.mnemonics:
     result[0] = alpki_error
     result[1].error = translate(
-      31337, "Label '{name}' shadows an instruction mnemonic", ("name", label)
+      31337_25992843007971, "Label '{name}' shadows an instruction mnemonic", ("name", label)
     )
     return
 
@@ -1496,13 +1496,13 @@ func parse_const_definition(
   if constant_name.len == 0:
     result[0] = alpki_error
     result[1].error =
-      translate(31337, "Expected a constant name after 'const'")
+      translate(31337_87835623736231, "Expected a constant name after 'const'")
     return
 
   if $constant_name in isa_spec.mnemonics:
     result[0] = alpki_error
     result[1].error = translate(
-      31337,
+      31337_64237461696524,
       "Constant '{name}' shadows an instruction mnemonic",
       ("name", constant_name),
     )
