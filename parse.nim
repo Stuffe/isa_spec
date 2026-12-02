@@ -1,6 +1,6 @@
 import std/[hashes, options, sets, setutils, strformat, strutils, tables]
 
-import translations
+import source, translations
 
 type TokenKind* = enum
   tk_none # Will be skipped by `add_token`
@@ -45,8 +45,7 @@ type TokenString* = object
   tk*: TokenKind
 
 type StreamSlice* = object
-  tokens: ref seq[Token]
-  source: ref string
+  tokens: ref (int, seq[Token])
   start*: int
   finish*: int
 
@@ -65,55 +64,66 @@ const IDENTIFIER_NEXT =
 const QUOTES* = {'"', '\'', '`'}
 const WHITESPACES* = {' ', '\t', '\r'}
 
+converter to_stream_slice*(s: SourceSlice): StreamSlice =
+  return StreamSlice(start: s.start, finish: s.finish)
+
+func clear_global_string*() =
+  {.noSideEffect.}:
+    shared_source.set_len(0)
+
 func new_stream_slice*(source: string, with_tokens = false): StreamSlice =
-  var reference = new(string)
-  reference[] = source
-  result = StreamSlice(source: reference, start: 0, finish: source.len)
-  if with_tokens:
-    result.tokens = new(seq[Token])
+  {.noSideEffect.}:
+    let old_len = shared_source.len
+    shared_source.add(source)
+    result = StreamSlice(start: old_len, finish: shared_source.len)
+    if with_tokens:
+      result.tokens = new((int, seq[Token]))
+      result.tokens[0] = old_len
+
+func new_source_slice*(source: string): SourceSlice =
+  {.noSideEffect.}:
+    let old_len = shared_source.len
+    shared_source.add(source)
+    return SourceSlice(start: old_len.int32, finish: shared_source.len.int32)
 
 func empty_slice*(s: StreamSlice): StreamSlice =
   result = s
   result.finish = s.start
 
 func finished*(s: StreamSlice): bool =
-  assert not isNil(s.source)
   return s.start >= s.finish
 
 func len*(s: StreamSlice): int =
-  if isNil(s.source):
-    return
   return s.finish - s.start
 
 func `$`*(s: StreamSlice): string =
-  assert not isNil(s.source)
-  return s.source[s.start ..< s.finish]
+  {.noSideEffect.}:
+    return shared_source[s.start ..< s.finish]
 
 func `[]`*(s: StreamSlice, index: int): char =
-  assert not isNil(s.source)
-  if s.start + index < 0 or s.start + index >= s.finish:
-    return
-  return s.source[s.start + index]
+  {.noSideEffect.}:
+    if s.start + index < 0 or s.start + index >= s.finish:
+      return
+    return shared_source[s.start + index]
 
 func `[]`*(s: StreamSlice, index: BackwardsIndex): char =
-  assert not isNil(s.source)
-  let i = s.finish - index.int
-  if i < 0:
-    return
-  return s.source[i]
+  {.noSideEffect.}:
+    let i = s.finish - index.int
+    if i < 0:
+      return
+    return shared_source[i]
 
 func `[]`*(s: StreamSlice, index: HSlice): StreamSlice =
-  assert not isNil(s.source)
   result = s
   result.start += index.a
   result.finish -= index.b.int - 1
 
 func contains*(s: StreamSlice, c: char): bool =
-  assert not isNil(s.source)
-  for i in s.start ..< s.finish:
-    if s.source[i] == c:
-      return true
-  false
+  {.noSideEffect.}:
+    for i in s.start ..< s.finish:
+      if shared_source[i] == c:
+        return true
+    return false
 
 func get_slice*(s: StreamSlice, start: int, finish: int): StreamSlice =
   result = s
@@ -121,12 +131,8 @@ func get_slice*(s: StreamSlice, start: int, finish: int): StreamSlice =
   result.finish = finish
 
 func get_string*(s: StreamSlice, start: int, finish: int): string =
-  return $s.source[start .. finish - 1]
-
-func dbg*(s: StreamSlice): string =
-  return
-    s.source[0 .. s.start - 1] & "\u001b[31m" & s.source[s.start .. s.finish - 1] &
-    "\u001b[0m" & s.source[s.finish ..^ 1]
+  {.noSideEffect.}:
+    return $shared_source[start .. finish - 1]
 
 func checkpoint*(s: StreamSlice): RestorePoint =
   result.s = s
@@ -134,41 +140,40 @@ func checkpoint*(s: StreamSlice): RestorePoint =
   if isNil(s.tokens):
     return
 
-  result.token_count = s.tokens[].len
+  result.token_count = s.tokens[1].len
   result.last_token_finish =
-    if s.tokens[].len > 0:
-      s.tokens[][^1].finish
+    if s.tokens[1].len > 0:
+      s.tokens[1][^1].finish
     else:
       0
 
 func restore*(s: var StreamSlice, cp: RestorePoint) =
-  assert s.source == cp.s.source, "RestorePoint does not apply to this stream"
   s = cp.s
 
   if isNil(s.tokens):
     return
 
-  assert cp.token_count <= s.tokens[].len, "`restore` cannot recreate deleted tokens"
-  s.tokens[].set_len(cp.token_count)
+  assert cp.token_count <= s.tokens[1].len, "`restore` cannot recreate deleted tokens"
+  s.tokens[1].set_len(cp.token_count)
   if cp.token_count > 0:
-    s.tokens[][^1].finish = cp.last_token_finish
+    s.tokens[1][^1].finish = cp.last_token_finish
 
 func to_token_string*(s: StreamSlice, t: Token): TokenString =
   TokenString(s: $s.get_slice(t.start, t.finish), tk: t.tk)
 
 func collect_tokens*(s: StreamSlice): seq[Token] =
   if not isNil(s.tokens):
-    return s.tokens[]
+    return s.tokens[1]
 
 func collect_token_strings*(s: StreamSlice): seq[TokenString] =
   if not isNil(s.tokens):
-    result.set_len(s.tokens[].len)
-    for i, t in s.tokens[]:
+    result.set_len(s.tokens[1].len)
+    for i, t in s.tokens[1]:
       result[i] = to_token_string(s, t)
 
 func restore_tokens*(s: var StreamSlice, tokens: seq[Token]) =
   if not isNil(s.tokens):
-    s.tokens[] = tokens
+    s.tokens[1] = tokens
 
 func stop_tokenization*(s: var StreamSlice) =
   s.tokens = nil
@@ -179,66 +184,68 @@ func add_token*(s: StreamSlice, tk: TokenKind) =
     return
 
   let start =
-    if s.tokens[].len == 0:
-      0
+    if s.tokens[1].len == 0:
+      s.tokens[0]
     else:
-      s.tokens[][^1].finish
+      s.tokens[1][^1].finish
 
-  let finish = s.start.min(s.source[].len)
+  {.noSideEffect.}:
+    let finish = s.start.min(shared_source.len)
 
   if tk in CONTROL_TOKENS:
     assert start == finish
-    s.tokens[].add(Token(start: start, finish: finish, tk: tk))
+    s.tokens[1].add(Token(start: start, finish: finish, tk: tk))
     return
 
   if start == finish: # Token would be zero length, don't generate it at all
     return
   assert finish > start,
     &"Invalid call to add_token, forgot to restore properly? (start={start}, finish={finish})"
-  if s.tokens[].len > 0 and s.tokens[][^1].tk == tk:
-    s.tokens[][^1].finish = finish
+  if s.tokens[1].len > 0 and s.tokens[1][^1].tk == tk:
+    s.tokens[1][^1].finish = finish
   else:
-    s.tokens[].add(Token(start: start, finish: finish, tk: tk))
+    s.tokens[1].add(Token(start: start, finish: finish, tk: tk))
 
 func change_token_kind*(s: StreamSlice, expected: TokenKind, new_token: TokenKind) =
   if isNil(s.tokens):
     return
 
-  assert s.tokens[][^1].tk == expected
-  s.tokens[][^1].tk = new_token
+  assert s.tokens[1][^1].tk == expected
+  s.tokens[1][^1].tk = new_token
 
 func peek*(s: StreamSlice): char =
-  assert not isNil(s.source)
-  if s.start >= s.finish:
-    return
-  return s.source[s.start]
+  {.noSideEffect.}:
+    if s.start >= s.finish:
+      return
+    return shared_source[s.start]
 
 func peek*(s: StreamSlice, offset: int): char =
-  assert not isNil(s.source)
-  let i = s.start + offset
-  if i >= s.finish:
-    return
-  return s.source[i]
+  {.noSideEffect.}:
+    let i = s.start + offset
+    if i >= s.finish:
+      return
+    return shared_source[i]
 
 func skip*(s: var StreamSlice, amount = 1, tk = tk_none) =
-  assert not isNil(s.source)
   s.start += amount
   if s.start > s.finish:
     s.start = s.finish
   add_token(s, tk)
 
 func read*(s: var StreamSlice, tk = tk_none): char =
-  assert not isNil(s.source)
-  if s.start > s.source[].high:
-    return
-  result = s.source[s.start]
-  s.start += 1
-  add_token(s, tk)
+  {.noSideEffect.}:
+    if s.start > shared_source.high:
+      return
+    result = shared_source[s.start]
+    s.start += 1
+    add_token(s, tk)
 
 func take*(s: var StreamSlice, c: char): bool =
-  if s.start > s.source[].high:
-    return
-  result = s.source[s.start] == c
+  {.noSideEffect.}:
+    if s.start > shared_source.high:
+      return
+    result = shared_source[s.start] == c
+
   if result:
     s.start += 1
 
@@ -557,11 +564,12 @@ func parse_signed*(s: StreamSlice): (string, uint64) =
   return ("", num)
 
 func get_line_number*(s: StreamSlice): int =
-  var line = 1
-  for i in 0 ..< s.source[].len.min(s.start):
-    if s.source[i] == '\n':
-      line += 1
-  return line
+  {.noSideEffect.}:
+    var line = 1
+    for i in 0 ..< shared_source.len.min(s.start):
+      if shared_source[i] == '\n':
+        line += 1
+    return line
 
 func newParseError(s: StreamSlice, msg: string): ref ParseError =
   (ref ParseError)(msg: msg, parent: nil, line: get_line_number(s))
@@ -610,34 +618,38 @@ func get_size*(s: var StreamSlice): (string, uint64, bool) =
   result[1] = number
 
 iterator items*(s: StreamSlice): char =
-  var i = s.start
-  while i < s.finish:
-    yield s.source[i]
-    i += 1
+  {.noSideEffect.}:
+    var i = s.start
+    while i < s.finish:
+      yield shared_source[i]
+      i += 1
 
 iterator pairs*(s: StreamSlice): (int, char) =
-  var i = s.start
-  while i < s.finish:
-    yield (i - s.start, s.source[i])
-    i += 1
+  {.noSideEffect.}:
+    var i = s.start
+    while i < s.finish:
+      yield (i - s.start, shared_source[i])
+      i += 1
 
 func `==`*(a: StreamSlice, b: StreamSlice): bool =
-  if a.source == b.source and a.start == b.start and a.finish == b.finish:
-    return true
-  if a.len != b.len:
-    return false
-  for i, c in a:
-    if b[i] != c:
+  {.noSideEffect.}:
+    if a.start == b.start and a.finish == b.finish:
+      return true
+    if a.len != b.len:
       return false
-  return true
+    for i, c in a:
+      if b[i] != c:
+        return false
+    return true
 
 func `==`*(a: StreamSlice, b: string): bool =
-  if a.len != b.len:
-    return false
-  for i, c in a:
-    if b[i] != c:
+  {.noSideEffect.}:
+    if a.len != b.len:
       return false
-  return true
+    for i, c in a:
+      if b[i] != c:
+        return false
+    return true
 
 func `==`*(a: string, b: StreamSlice): bool =
   return b == a
@@ -653,10 +665,11 @@ func `&`*(a: string, b: StreamSlice): StreamSlice =
 
 func hash*(s: StreamSlice): Hash =
   # Needed for contexts to be keys in maps
-  var h: Hash = 0
-  for c in s:
-    h = h !& hash(c)
-  result = !$h
+  {.noSideEffect.}:
+    var h: Hash = 0
+    for c in s:
+      h = h !& hash(c)
+    result = !$h
 
 func get_enum*[T](
     s: var StreamSlice, options: openArray[(string, T)], tk = tk_identifier
@@ -820,8 +833,6 @@ func parse_string*(s: StreamSlice): (string, string) =
   return descape_string_content(content)
 
 iterator get_encapsulation*(s: var StreamSlice, tk = tk_bracket): StreamSlice =
-  assert not isNil(s.source)
-
   let cp = s.checkpoint()
 
   let open = read(s, tk)
@@ -880,34 +891,22 @@ proc skip_encapsulation*(s: var StreamSlice) =
   for _ in get_encapsulation(s, tk_none):
     discard
 
-func strip*(
-    s: StreamSlice
-): StreamSlice {.
-    deprecated:
-      "For better token production, manually use skip_whitespaces/skip_newlines"
-.} =
-  result = s
-  while peek(result) in WHITESPACES + {'\n'}:
-    skip(result)
-  while result.finish - 1 > 0 and
-      result.source[][result.finish - 1] in WHITESPACES + {'\n'}:
-    result.finish -= 1
-
 func from_line_start*(s: StreamSlice): StreamSlice =
-  result = s
-  # Go back one if we are at a newline
-  if result.start > 0 and peek(result) == '\n':
-    result.start -= 1
+  {.noSideEffect.}:
+    result = s
+    # Go back one if we are at a newline
+    if result.start > 0 and peek(result) == '\n':
+      result.start -= 1
 
-  # Seek backwards until the start of the line
-  while result.start > 0 and peek(result) != '\n':
-    result.start -= 1
+    # Seek backwards until the start of the line
+    while result.start > 0 and peek(result) != '\n':
+      result.start -= 1
 
-  # Go forwards from the start of that line to the end
-  result.start += 1
-  result.finish = result.start
-  while result.finish < s.len and result.source[result.finish] != '\n':
-    result.finish += 1
+    # Go forwards from the start of that line to the end
+    result.start += 1
+    result.finish = result.start
+    while result.finish < s.len and shared_source[result.finish] != '\n':
+      result.finish += 1
 
 func from_line_start_to_here*(s: StreamSlice): StreamSlice =
   result = s
@@ -926,8 +925,6 @@ func from_line_start_to_here*(s: StreamSlice): StreamSlice =
 
 func get_list_value(s: var StreamSlice): (string, StreamSlice) =
   # This function is not allowed to call add_token with tk!=tk_none
-  assert not isNil(s.source)
-
   let start = s.start
 
   case peek(s)
@@ -1029,8 +1026,6 @@ proc get_whole_table*(s: var StreamSlice): OrderedTable[StreamSlice, StreamSlice
       result[key] = value
 
 func get_table_value*(s: var StreamSlice): string =
-  assert not isNil(s.source)
-
   skip_whitespaces(s)
 
   var closing_char: char
