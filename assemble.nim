@@ -1432,7 +1432,7 @@ proc parse_label_declaration(
     result[0] = alpki_error
     result[1].error = translate(
       31337_42442531119863,
-      "{constant_name} is already declared",
+      "'{constant_name}' is already declared",
       ("constant_name", label),
     )
     return
