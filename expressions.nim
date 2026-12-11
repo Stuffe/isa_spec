@@ -76,7 +76,7 @@ type ExpRef* {.acyclic.} = ref object
   else:
     args*: seq[ExpRef]
 
-func exp_op*(op: ExpKind, args: openArray[ExpRef]): ExpRef =
+proc exp_op*(op: ExpKind, args: openArray[ExpRef]): ExpRef =
   case op
   of exp_op_boolean, exp_op_not_boolean, exp_op_eq, exp_op_ne, exp_op_lt_u, exp_op_lt,
       exp_op_ge_u, exp_op_ge, exp_op_le_u, exp_op_le, exp_op_gt_u, exp_op_gt,
@@ -142,16 +142,16 @@ func exp_op*(op: ExpKind, args: openArray[ExpRef]): ExpRef =
     assert false, "Invalid expression operator"
     return
 
-func exp_var*(index: uint32): ExpRef =
+proc exp_var*(index: uint32): ExpRef =
   ExpRef(exp_kind: exp_operand, is_address: false, index: index)
 
-func exp_output*(): ExpRef =
+proc exp_output*(): ExpRef =
   ExpRef(exp_kind: exp_operand, is_address: false, index: INDEX_BIT_PATTERN)
 
-func exp_num*(value: uint64): ExpRef =
+proc exp_num*(value: uint64): ExpRef =
   ExpRef(exp_kind: exp_number, value: value)
 
-func to_str(exp: ExpKind): string =
+proc to_str(exp: ExpKind): string =
   const OP_INDEXES = [
     "!!", "!", "&&", "||", "==", "!=", "<u", "<", ">=u", ">=", "<=u", "<=", ">u", ">",
     "~", "&", "|", "^", "+", "-", "*", "/u", "/", "%u", "%", "<<", ">>", "asr",
@@ -164,7 +164,7 @@ func to_str(exp: ExpKind): string =
 
   return OP_INDEXES[ord(exp)]
 
-func to_str*(exp: ExpRef, operand_names: seq[string]): string =
+proc to_str*(exp: ExpRef, operand_names: seq[string]): string =
   if exp.exp_kind == exp_number:
     return $exp.value
 
@@ -212,10 +212,10 @@ func to_str*(exp: ExpRef, operand_names: seq[string]): string =
     let arg_i = exp.args[i].to_str(operand_names)
     result = "(" & result & " " & op_name & " " & arg_i & ")"
 
-func `$`*(exp: ExpRef): string =
+proc `$`*(exp: ExpRef): string =
   exp.to_str(@[])
 
-func is_pc_rel*(exp: ExpRef, label_ops: set[uint8] = {}): bool =
+proc is_pc_rel*(exp: ExpRef, label_ops: set[uint8] = {}): bool =
   case exp.exp_kind
   of exp_number:
     false
@@ -286,7 +286,7 @@ const INFIX_OPS = [
 # Operator to operator, larger binding power means higher priority
 # Within an operator, larger left binding power means right associativity and vice versa
 # BP 0 is reserved for non-existent (prefix/postfix) & ends of expression (e.g. open/close round brackets)
-func get_binding_power_prefix(index: ExpKind): uint8 =
+proc get_binding_power_prefix(index: ExpKind): uint8 =
   case index
   of exp_op_not_bitwise, exp_op_boolean, exp_op_not_boolean, exp_op_add, exp_op_sub:
     11'u8
@@ -294,13 +294,13 @@ func get_binding_power_prefix(index: ExpKind): uint8 =
     assert false, "Unrecognized prefix operator: " & $index
     0'u8
 
-func get_binding_power_postfix(index: ExpKind): uint8 =
+proc get_binding_power_postfix(index: ExpKind): uint8 =
   case index
   else:
     assert false, "Unrecognized postfix operator: " & $index
     0'u8
 
-func get_binding_power_infix(index: ExpKind): (uint8, uint8) =
+proc get_binding_power_infix(index: ExpKind): (uint8, uint8) =
   case index
   of exp_op_add, exp_op_sub, exp_op_and_bitwise, exp_op_or_bitwise, exp_op_xor_bitwise:
     (7'u8, 8'u8)
@@ -318,11 +318,11 @@ func get_binding_power_infix(index: ExpKind): (uint8, uint8) =
     assert false, "Unrecognized infix operator: " & $index
     (0'u8, 0'u8)
 
-func get_expression_bp(
+proc get_expression_bp(
   s: var StreamSlice, min_bp: uint8, operand_names: seq[string]
-): (string, ExpRef)
+): (string, ExpRef) {.gcSafe.}
 
-func get_atom(s: var StreamSlice, operand_names: seq[string]): (string, ExpRef) =
+proc get_atom(s: var StreamSlice, operand_names: seq[string]): (string, ExpRef) =
   if s.matches('$'):
     let identifier = get_identifier(s, tk = tk_literal)
     let exp =
@@ -405,7 +405,7 @@ func get_atom(s: var StreamSlice, operand_names: seq[string]): (string, ExpRef) 
   let exp = exp_num(value)
   ("", exp)
 
-func get_expression_bp(
+proc get_expression_bp(
     s: var StreamSlice, min_bp: uint8, operand_names: seq[string]
 ): (string, ExpRef) =
   skip_whitespaces(s)
@@ -543,12 +543,12 @@ func get_expression_bp(
 
   ("", exp_0)
 
-func get_expression*(
+proc get_expression*(
     s: var StreamSlice, operand_names: var seq[string]
 ): (string, ExpRef) =
   get_expression_bp(s, 0, operand_names)
 
-func log2*(n: uint64): uint64 =
+proc log2*(n: uint64): uint64 =
   # Result is 0 if n is 0
 
   # This is a modified version of the algorithm described in
@@ -573,7 +573,7 @@ func log2*(n: uint64): uint64 =
   # Multiply & shift as perfect hash
   LUT[(n * 0x03F6_EAF2_CD27_1461'u64) shr 58]
 
-func eval*(
+proc eval*(
     exp: ExpRef,
     operands: seq[uint64],
     current_address: uint64,
@@ -589,8 +589,7 @@ func eval*(
     of exp_operand:
       if exp.is_address:
         if current_address == uint64.high:
-          result[0] =
-            translate(31337_36919792698704, "Program counter not available")
+          result[0] = translate(31337_36919792698704, "Program counter not available")
           return
 
         case exp.location

@@ -1,4 +1,4 @@
-import std/[algorithm, options, sets, tables]
+import std/[algorithm, deques, options, sets, tables]
 
 import expressions, parse, translations
 
@@ -223,7 +223,7 @@ type LexerTokenKind* {.pure, size: uint64.sizeof.} = enum
 
 type LexerToken* = object
   kind*: LexerTokenKind
-  text*: StreamSlice
+  text*: SourceSlice
 
 type SyntaxKind* {.pure, size: uint8.sizeof.} = enum
   sk_fixed_identifier
@@ -426,6 +426,20 @@ type FileLocation* = object
   file*: string
   line*: int # We might want to expand this to start/end column
 
+type FileLineInformation* = object
+  file*: string
+  start_byte*: int # inclusive
+  end_byte*: int # exclusive
+  # It might make sense to use a more compct representation here since
+  # some segments will not actually start at line 1 (e.g. portion in a main file after an include)
+  l2b*: seq[int] # line_to_byte @[start_line_1, start_line_2, start_line_2]
+
+type CompleteLineInformation* = object
+  # Because we use binary search on this list, various invariants have to be held up.
+  # Additionally, the techincally non-required property that all bytes are covered
+  # should be enforced by the construction methods
+  segments: seq[FileLineInformation]
+
 type Error* = object
   loc*: FileLocation
   message*: string
@@ -442,6 +456,7 @@ type IsaSpec* = object
   endianness*: Endianness
   field_types*: Table[FieldKind, FieldType]
   mnemonics*: HashSet[string]
+  field_names*: HashSet[string]
   instructions*: seq[InstructionUnbranched]
   instruction_hashes*: Table[uint64, seq[int]]
   patterns*: seq[ParametrizedPattern]
@@ -450,25 +465,13 @@ type IsaSpec* = object
 type SpecParseResult* = object
   error*: LineMessage
   spec*: IsaSpec
-  tokens*: seq[TokenString]
+  tokens*: seq[Token]
+  id_codes*: seq[uint8]
+  header_codes*: seq[uint8]
 
 type DefineValue* = object
   public*: bool
   value*: uint64
-
-type FileLineInformation = object
-  start_byte: int # inclusive
-  end_byte: int # exclusive
-  file_name: string
-  # It might make sense to use a more compct representation here since
-  # some segments will not actually start at line 1 (e.g. portion in a main file after an include)
-  l2b: seq[int] # line_to_byte @[start_line_1, start_line_2, start_line_2]
-
-type CompleteLineInformation* = object
-  # Because we use binary search on this list, various invariants have to be held up.
-  # Additionally, the techincally non-required property that all bytes are covered
-  # should be enforced by the construction methods
-  segments: seq[FileLineInformation]
 
 type AssemblyResult* = object
   machine_code*: seq[uint8]
@@ -477,17 +480,91 @@ type AssemblyResult* = object
   top_file_descriptions*: seq[LineMessage]
   top_file_errors*: seq[LineMessage]
   errors*: seq[Error]
-  tokens*: seq[TokenString]
+  tokens*: seq[Token]
 
-func new_line_info*(): CompleteLineInformation =
-  return default(CompleteLineInformation)
+type BitPattern* = object
+  bits*: seq[Bitfield]
+  bit_length*: uint32
+  # These are both bit endian lists of 64bit words
+  # If bit_length is not a multiple of 64, the first word is the partial one
+  fixed_pattern*: seq[uint64]
+  expressions*: seq[ExpRef]
+  operand_types*: seq[OperandType]
+  asserts*: seq[Assertion]
+
+type InstructionHash* = uint64
+
+type IntermediateReprKind* {.pure, size: uint8.sizeof.} = enum
+  irk_instruction
+  irk_label
+  irk_constant
+  irk_number_literal
+  irk_string_literal
+  irk_pad_to
+  irk_include
+  irk_include_end
+
+type ImRepr* = object
+  line*: int
+  case kind*: IntermediateReprKind
+  of irk_number_literal, irk_string_literal:
+    bytes*: seq[uint8]
+  of irk_instruction:
+    inst_tokens*: seq[LexerToken]
+  of irk_label:
+    label_name*: SourceSlice
+    label_public*: bool
+  of irk_constant:
+    const_name*: SourceSlice
+    const_value*: uint64
+    const_kind*: FieldKind
+    const_public*: bool
+  of irk_include:
+    include_file*: string
+    include_name*: SourceSlice
+    include_public*: bool
+  of irk_include_end:
+    discard
+  of irk_pad_to:
+    pad_to_target*: uint64
+
+type SourceParseState* = object
+  name*: SourceSlice
+  s*: StreamSlice
+  line*: int
+  dir_path*: string
+  normal_path*: string
+  has_error*: bool
+  defines*: Table[string, (FieldKind, DefineValue)]
+  labels*: Table[string, DefineValue]
+  public*: bool
+
+type ParseContext* = seq[SourceParseState]
+
+type IrIncludeScope* = object
+  file*: string
+  name*: SourceSlice
+  public*: bool
+  defines*: Table[string, (FieldKind, DefineValue)]
+  labels*: Table[string, DefineValue]
+
+type IrAssemblyContext* = object
+  ret*: AssemblyResult
+  ir_arr*: seq[ImRepr]
+  isa_spec*: IsaSpec
+  resolved_patterns*: Table[string, InstructionDebranched]
+
+type SourceAssemblyContext* = object
+  ir*: IrAssemblyContext
+  base_path*: string
+  sources*: ParseContext
 
 func add_line*(
-    li: var CompleteLineInformation, file_name: string, start_byte: int, line: int
+    li: var CompleteLineInformation, file: string, start_byte: int, line: int
 ) =
   if (
     li.segments.len == 0 or # This is the first segment
-    li.segments[^1].file_name != file_name or # This is a new file
+    li.segments[^1].file != file or # This is a new file
     line <= li.segments[^1].l2b.len
       # We jumped back inside the file, e.g. because of duplicate includes
   ):
@@ -499,13 +576,13 @@ func add_line*(
     else:
       assert start_byte == 0, "Output should start at byte 0"
 
-    li.segments.add(FileLineInformation(file_name: file_name, start_byte: start_byte))
+    li.segments.add(FileLineInformation(file: file, start_byte: start_byte))
 
   assert line > li.segments[^1].l2b.len, "Duplicate line insertion for " & $line
   if li.segments[^1].l2b.len > 0:
     assert li.segments[^1].l2b[^1] <= start_byte, "Invalid start_byte insertion"
   while li.segments[^1].l2b.len + 1 < line:
-    li.segments[^1].l2b.add(-1)
+    li.segments[^1].l2b.add(start_byte)
   li.segments[^1].l2b.add(start_byte)
 
   # To make sure line_info instances are always usable, we set `end_byte` here.
@@ -520,9 +597,9 @@ func done*(li: var CompleteLineInformation, total_length: int): FileLineInformat
   if li.segments.len != 0:
     li.segments[^1].end_byte = total_length
 
-  result.file_name = li.segments[0].file_name
+  result.file = li.segments[0].file
   for segment in li.segments:
-    if segment.file_name == result.file_name:
+    if segment.file == result.file:
       result.end_byte = segment.end_byte
 
       let old_len = result.l2b.len
@@ -553,7 +630,7 @@ func get_line_from_byte*(li: CompleteLineInformation, target: int): FileLocation
   if seg_index > li.segments.high or target < li.segments[seg_index].start_byte:
     return FileLocation(line: 0)
   let line = upperBound(li.segments[seg_index].l2b, target)
-  return FileLocation(file: li.segments[seg_index].file_name, line: line)
+  return FileLocation(file: li.segments[seg_index].file, line: line)
 
 func get_line_from_byte*(li: FileLineInformation, target: int): int =
   return upperBound(li.l2b, target)
@@ -565,7 +642,7 @@ func get_byte_from_line*(
     return
 
   for segment in line_info.segments:
-    if segment.file_name != target.file:
+    if segment.file != target.file:
       continue
     if target.line <= segment.l2b.len and segment.l2b[target.line - 1] >= 0:
       result.add(segment.l2b[target.line - 1])

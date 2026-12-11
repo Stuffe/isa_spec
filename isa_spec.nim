@@ -36,12 +36,12 @@ template check[T](obj: WithError[T], err_mod: untyped): untyped =
     ret
 
 # Assembly lexer
-const ASM_ID_FIRST = {'a' .. 'z', 'A' .. 'Z', '_'}
+const ASM_ID_FIRST = {'a' .. 'z', 'A' .. 'Z', '_', '%'}
 const ASM_ID_NEXT = ASM_ID_FIRST + {'0' .. '9', '.'}
 const NUMBER_FIRST = {'0' .. '9'}
 const NON_SEPARATOR_FIRST = {'\0', '\n'} + ASM_ID_FIRST + NUMBER_FIRST
 
-func skip_asm_comment(
+proc skip_asm_comment(
     s: var StreamSlice,
     line_comments: seq[string],
     block_comments: seq[(string, string)],
@@ -62,7 +62,7 @@ func skip_asm_comment(
       add_token(s, tk_comment)
       return (true, 0)
 
-func skip_asm_whitespaces(
+proc skip_asm_whitespaces(
     s: var StreamSlice,
     line_comments: seq[string],
     block_comments: seq[(string, string)],
@@ -85,7 +85,7 @@ func skip_asm_whitespaces(
       result[0] = true
     add_token(s, tk_whitespace)
 
-func parse_asm_identifier(s: var StreamSlice, tk = tk_identifier): StreamSlice =
+proc parse_asm_identifier(s: var StreamSlice, tk = tk_identifier): StreamSlice =
   result = s
   result.finish = s.start
 
@@ -100,7 +100,7 @@ func parse_asm_identifier(s: var StreamSlice, tk = tk_identifier): StreamSlice =
     result.finish += 1
   add_token(s, tk)
 
-func parse_asm_separator(s: var StreamSlice, tk = tk_separator): StreamSlice =
+proc parse_asm_separator(s: var StreamSlice, tk = tk_separator): StreamSlice =
   result = s
   result.finish = s.start
 
@@ -109,11 +109,13 @@ func parse_asm_separator(s: var StreamSlice, tk = tk_separator): StreamSlice =
     result.finish += 1
     add_token(s, tk)
 
-const TK_BITS = 64 - countLeadingZeroBits(LexerTokenKind.high.ord)
-static:
-  assert TK_BITS == 3
+type TokenHash = tuple[hash: InstructionHash, index: int]
+const HASH_BITS = InstructionHash.sizeof * 8
+const TK_BITS = HASH_BITS - countLeadingZeroBits(LexerTokenKind.high.ord)
 
-type TokenHash = tuple[hash: uint64, index: int]
+static:
+  assert HASH_BITS == 64
+  assert TK_BITS == 3
 
 type PatternMetadata = object
   name*: StreamSlice
@@ -121,98 +123,110 @@ type PatternMetadata = object
   field_parameters*: seq[bool]
   hashes*: HashSet[TokenHash]
 
-func hash_instruction_syntax_identifer(
-    identifier: StreamSlice, mnemonics: HashSet[string]
+proc hash_instruction_syntax_identifer(
+    identifier: SourceSlice, mnemonics: HashSet[string]
 ): TokenHash =
   assert identifier.len > 0
-  result.hash = cast[uint64](ltk_identifier.ord)
+  result.hash = cast[InstructionHash](ltk_identifier.ord)
   result.index = 16
 
-  if $identifier notin mnemonics:
+  let identifier = $identifier
+  if identifier notin mnemonics:
     return
 
-  # Check for relative address
-  if identifier[0] == '.':
-    let (err, _) = parse_signed(identifier[1 ..^ 1])
-    if err == "":
-      return
+  # # Check for relative address
+  # if identifier[0] == '.':
+  #   let (err, _) = parse_signed(identifier[1 ..^ 1])
+  #   if err == "":
+  #     return
 
-  let len_value = cast[uint64](identifier.len) and (uint64.high shr (64 - 16 + TK_BITS))
+  let len_value =
+    cast[InstructionHash](identifier.len) and
+    (InstructionHash.high shr (HASH_BITS - 16 + TK_BITS))
   result.hash = result.hash xor (len_value shl TK_BITS)
 
   for c in identifier:
-    result.hash = result.hash xor (cast[uint64](c.ord) shl result.index)
-    result.index = (result.index + 8) mod 64
+    result.hash = result.hash xor (cast[InstructionHash](c.ord) shl result.index)
+    result.index = (result.index + 8) mod HASH_BITS
 
-func hash_instruction_syntax_number(): TokenHash =
-  result.hash = cast[uint64](ltk_number.ord)
+proc hash_instruction_syntax_number(): TokenHash =
+  result.hash = cast[InstructionHash](ltk_number.ord)
   result.index = TK_BITS
 
-func hash_instruction_syntax_string(): TokenHash =
-  result.hash = cast[uint64](ltk_string.ord)
+proc hash_instruction_syntax_string(): TokenHash =
+  result.hash = cast[InstructionHash](ltk_string.ord)
   result.index = TK_BITS
 
-func hash_instruction_syntax_separator(separator: StreamSlice): TokenHash =
-  result.hash = cast[uint64](ltk_separator.ord)
+proc hash_instruction_syntax_separator(separator: SourceSlice): TokenHash =
+  result.hash =
+    cast[InstructionHash](ltk_separator.ord) xor
+    (cast[InstructionHash](separator[0].ord) shl TK_BITS)
   result.index = TK_BITS + 8
-  for c in separator:
-    result.hash = result.hash xor (cast[uint64](c.ord) shl TK_BITS)
 
-  result.hash = result.hash
+proc get_lexer_token_hash*(
+    tokens: seq[LexerToken], mnemonics: HashSet[string]
+): InstructionHash =
+  var hash_index = 0
+  for token in tokens:
+    var value: TokenHash
+    case token.kind
+    of ltk_identifier:
+      value = hash_instruction_syntax_identifer(token.text, mnemonics)
+    of ltk_number:
+      value = hash_instruction_syntax_number()
+    of ltk_string:
+      value = hash_instruction_syntax_string()
+    of ltk_separator:
+      value = hash_instruction_syntax_separator(token.text)
+    else:
+      continue
 
-func get_lexer_tokens*(
+    result = result xor value.hash.rotateLeftBits(hash_index)
+    hash_index = (hash_index + value.index) mod HASH_BITS
+
+proc get_lexer_tokens*(
     s: var StreamSlice,
-    mnemonics: HashSet[string],
     line_comments: seq[string],
     block_comments: seq[(string, string)],
-): (seq[LexerToken], uint64) =
-  var hash_index = 0
-
+): seq[LexerToken] =
   skip_asm_whitespaces(s, line_comments, block_comments)
   while peek(s) notin {'\0', '\n'}:
-    var value: TokenHash
     var token: LexerToken
     block BLK_FIND_TOKEN:
       let cp = checkpoint(s)
       let identifier = parse_asm_identifier(s)
       if identifier.len > 0:
-        value = hash_instruction_syntax_identifer(identifier, mnemonics)
-        token = LexerToken(kind: ltk_identifier, text: identifier)
+        token = LexerToken(kind: ltk_identifier, text: identifier.to_source_slice())
         break BLK_FIND_TOKEN
 
       s.restore(cp)
 
       let (_, number) = get_signed(s)
       if number.len > 0:
-        value = hash_instruction_syntax_number()
-        token = LexerToken(kind: ltk_number, text: number)
+        token = LexerToken(kind: ltk_number, text: number.to_source_slice())
         break BLK_FIND_TOKEN
 
       s.restore(cp)
 
       let (err, str) = get_string(s)
       if err == "":
-        value = hash_instruction_syntax_string()
-        token = LexerToken(kind: ltk_string, text: str)
+        token = LexerToken(kind: ltk_string, text: str.to_source_slice())
         break BLK_FIND_TOKEN
 
       s.restore(cp)
 
       let separator = parse_asm_separator(s)
       if separator.len > 0:
-        value = hash_instruction_syntax_separator(separator)
-        token = LexerToken(kind: ltk_separator, text: separator)
+        token = LexerToken(kind: ltk_separator, text: separator.to_source_slice())
         break BLK_FIND_TOKEN
 
       assert false, "Unexpected error while parsing ASM tokens: " & $s
 
-    result[0].add(token)
-    result[1] = result[1] xor value.hash.rotateLeftBits(hash_index)
-    hash_index = (hash_index + value.index) mod 64
+    result.add(token)
 
     skip_asm_whitespaces(s, line_comments, block_comments)
 
-func get_instruction_syntax_hashes(
+proc get_instruction_syntax_hashes(
     syntax: seq[Syntax],
     operands: seq[OperandType],
     field_names: HashSet[string],
@@ -224,40 +238,44 @@ func get_instruction_syntax_hashes(
   for syntax in syntax:
     case syntax.kind
     of sk_fixed_number:
-      let value = cast[uint64](ltk_number.ord)
+      let value = cast[InstructionHash](ltk_number.ord)
       ret = ret.map(
-        proc(hash: (uint64, int)): (uint64, int) =
-          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + TK_BITS) mod 64)
+        proc(hash: (InstructionHash, int)): (InstructionHash, int) =
+          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + TK_BITS) mod HASH_BITS)
       )
     of sk_fixed_string:
-      let value = cast[uint64](ltk_string.ord)
+      let value = cast[InstructionHash](ltk_string.ord)
       ret = ret.map(
-        proc(hash: (uint64, int)): (uint64, int) =
-          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + TK_BITS) mod 64)
+        proc(hash: (InstructionHash, int)): (InstructionHash, int) =
+          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + TK_BITS) mod HASH_BITS)
       )
     of sk_fixed_separator:
-      var value = cast[uint64](ltk_separator.ord)
+      var value = cast[InstructionHash](ltk_separator.ord)
       for c in syntax.text:
-        value = value xor (cast[uint64](c.ord) shl TK_BITS)
+        value = value xor (cast[InstructionHash](c.ord) shl TK_BITS)
       ret = ret.map(
-        proc(hash: (uint64, int)): (uint64, int) =
-          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + 8 + TK_BITS) mod 64)
+        proc(hash: (InstructionHash, int)): (InstructionHash, int) =
+          (
+            hash[0] xor value.rotateLeftBits(hash[1]),
+            (hash[1] + 8 + TK_BITS) mod HASH_BITS,
+          )
       )
     of sk_fixed_identifier:
-      var value = cast[uint64](ltk_identifier.ord)
+      var value = cast[InstructionHash](ltk_identifier.ord)
       var index = 16
       if syntax.text notin field_names:
         let len_value =
-          cast[uint64](syntax.text.len) and (uint64.high shr (64 - 16 + TK_BITS))
+          cast[InstructionHash](syntax.text.len) and
+          (InstructionHash.high shr (HASH_BITS - 16 + TK_BITS))
         value = value xor (len_value shl TK_BITS)
 
         for c in syntax.text:
-          value = value xor (cast[uint64](c.ord) shl index)
-          index = (index + 8) mod 64
+          value = value xor (cast[InstructionHash](c.ord) shl index)
+          index = (index + 8) mod HASH_BITS
 
       ret = ret.map(
-        proc(hash: (uint64, int)): (uint64, int) =
-          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + index) mod 64)
+        proc(hash: (InstructionHash, int)): (InstructionHash, int) =
+          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + index) mod HASH_BITS)
       )
     of sk_field:
       var can_be_number = false
@@ -274,25 +292,30 @@ func get_instruction_syntax_hashes(
       let old_ret = ret
       ret.clear()
 
-      let value = cast[uint64](ltk_identifier.ord)
+      let value = cast[InstructionHash](ltk_identifier.ord)
       for hash in old_ret:
-        ret.incl((hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + 16) mod 64))
+        ret.incl(
+          (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + 16) mod HASH_BITS)
+        )
 
       if can_be_number:
-        let value = cast[uint64](ltk_number.ord)
-        for hash in old_ret:
-          ret.incl(
-            (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + TK_BITS) mod 64)
-          )
-
-      if can_be_label:
-        let value = cast[uint64](ltk_number.ord shl (TK_BITS + 8) or '.'.ord shl TK_BITS or
-          ltk_separator.ord)
+        let value = cast[InstructionHash](ltk_number.ord)
         for hash in old_ret:
           ret.incl(
             (
               hash[0] xor value.rotateLeftBits(hash[1]),
-              (hash[1] + TK_BITS + TK_BITS + 8) mod 64,
+              (hash[1] + TK_BITS) mod HASH_BITS,
+            )
+          )
+
+      if can_be_label:
+        let value = cast[InstructionHash](ltk_number.ord shl (TK_BITS + 8) or
+          '.'.ord shl TK_BITS or ltk_separator.ord)
+        for hash in old_ret:
+          ret.incl(
+            (
+              hash[0] xor value.rotateLeftBits(hash[1]),
+              (hash[1] + TK_BITS + TK_BITS + 8) mod HASH_BITS,
             )
           )
     of sk_pattern:
@@ -311,19 +334,22 @@ func get_instruction_syntax_hashes(
         for (value, index) in hashes:
           for hash in old_ret:
             ret.incl(
-              (hash[0] xor value.rotateLeftBits(hash[1]), (hash[1] + index) mod 64)
+              (
+                hash[0] xor value.rotateLeftBits(hash[1]),
+                (hash[1] + index) mod HASH_BITS,
+              )
             )
 
   return ret
 
-func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
+proc parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
     s: var StreamSlice,
     inst: var T,
     decoders: var Option[seq[InstructionDecoder]],
     isa_spec: IsaSpec,
     patterns: seq[PatternMetadata],
 ): WithError[Nothing] =
-  func parse_fixed_syntaxs(
+  proc parse_fixed_syntaxs(
       s: var StreamSlice, syntaxs: var seq[Syntax], is_first_syntax: bool
   ): WithError[bool] =
     let old_s = s
@@ -339,13 +365,9 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
     while peek(s) notin {'\0', '\n'}:
       skip_whitespaces(s)
 
-      if peek(s) == '%':
-        # %a is the start of an operand, but %% is a literal %
-        if peek(s, 1) != '%':
-          break
-
-        skip(s)
-        add_token(s, tk_mnemonic)
+      # %a is the start of an operand, but %% is a literal %
+      if peek(s) == '%' and peek(s, 1) != '%':
+        break
 
       block BLK_FIND_TOKEN:
         was_identifier = false
@@ -356,13 +378,15 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
         if identifier.len > 0:
           if not result[1]:
             result[0] = translate(
-              31337_30780254523219, "Expected whitespace between tokens in instruction definition"
+              31337_30780254523219,
+              "Expected whitespace between tokens in instruction definition",
             )
             return
 
           was_identifier = true
 
-          syntaxs.add(Syntax(kind: sk_fixed_identifier, text: $identifier))
+          let text = $identifier
+          syntaxs.add(Syntax(kind: sk_fixed_identifier, text: text.replace("%%", "%")))
           break BLK_FIND_TOKEN
 
         s.restore(cp)
@@ -394,7 +418,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
       has_trailing_ws = old_s != s
       result[1] = has_trailing_ws or not was_identifier
 
-  func parse_operand_syntax[T: InstructionUnbranched | InstructionPattern](
+  proc parse_operand_syntax[T: InstructionUnbranched | InstructionPattern](
       s: var StreamSlice,
       inst: var T,
       decoders: var Option[seq[InstructionDecoder]],
@@ -517,7 +541,9 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
                 )
                 expect(
                   matches(s, '}', tk = tk_bracket),
-                  translate(31337_50370828851088, "Expected a '}' after the parameter name"),
+                  translate(
+                    31337_50370828851088, "Expected a '}' after the parameter name"
+                  ),
                 )
 
                 let parameter_index = patterns[^1].parameter_names.find(parameter_name)
@@ -564,7 +590,8 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               expect(
                 quote in QUOTES,
                 translate(
-                  31337_59362610636208, "Expected either a String or a Field for pattern argument"
+                  31337_59362610636208,
+                  "Expected either a String or a Field for pattern argument",
                 ),
               )
               var text: string
@@ -596,7 +623,10 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
 
               expect(
                 matches(s, quote, tk = tk_string),
-                translate(31337_68406395954377, "Expected a closing quote for String pattern argument"),
+                translate(
+                  31337_68406395954377,
+                  "Expected a closing quote for String pattern argument",
+                ),
               )
 
               inst.string_interpolations.add((texts, parameter_indexes))
@@ -613,7 +643,8 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               if field_kind in {fk_label, fk_imm_0 .. fk_simm_64}:
                 error(
                   translate(
-                    31337_72897743323410, "Only user-defined fields are allowed as pattern argument."
+                    31337_72897743323410,
+                    "Only user-defined fields are allowed as pattern argument.",
                   )
                 )
 
@@ -702,7 +733,9 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
               )
               expect(
                 matches(s, '}', tk = tk_bracket),
-                translate(31337_75143826282886, "Expected a '}' after the parameter name"),
+                translate(
+                  31337_75143826282886, "Expected a '}' after the parameter name"
+                ),
               )
 
               let parameter_index = patterns[^1].parameter_names.find(parameter_name)
@@ -822,7 +855,10 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
   while matches(s, '%'):
     expect(
       has_trailing_ws,
-      translate(31337_17225442202590, "Expected whitespace between tokens in instruction definition"),
+      translate(
+        31337_17225442202590,
+        "Expected whitespace between tokens in instruction definition",
+      ),
     )
     check(parse_operand_syntax(s, inst, decoders, isa_spec, patterns))
     has_trailing_ws = check(parse_fixed_syntaxs(s, inst.syntax, false))
@@ -832,7 +868,7 @@ func parse_instruction_syntax[T: InstructionUnbranched | InstructionPattern](
     translate(31337_52710717731997, "Expected a newline here after syntax declaration"),
   )
 
-func parse_section_pattern(
+proc parse_section_pattern(
     s: var StreamSlice, isa_spec: var IsaSpec, field_names: HashSet[string]
 ): WithError[seq[PatternMetadata]] =
   if not matches(s, "[patterns]", tk = tk_header):
@@ -945,7 +981,8 @@ func parse_section_pattern(
             if is_fields[parameter_index]:
               error(
                 translate(
-                  31337_61819473769284, "Field parameters cannot be used outside of the syntax line"
+                  31337_61819473769284,
+                  "Field parameters cannot be used outside of the syntax line",
                 )
               )
 
@@ -984,7 +1021,7 @@ func parse_section_pattern(
 
     skip_newlines(s)
 
-func get_auto_instruction_decoder(
+proc get_auto_instruction_decoder(
     inst: InstructionDebranched, field_types: Table[FieldKind, FieldType]
 ): WithError[InstructionDecoder] =
   result[1].syntax = inst.syntax
@@ -1001,7 +1038,7 @@ func get_auto_instruction_decoder(
   ]
 
   block BLK_BIT_PATTERN:
-    var s = new_stream_slice(inst.bit_pattern)
+    var s = new_stream_slice(inst.bit_pattern, clear_global_string = false)
 
     # For `is_direct=true`: During parsing of the bit pattern, `top` and `bottom` are actually i
     # nvalid indecies. They are instead used to track the length of the field before being updated
@@ -1016,7 +1053,7 @@ func get_auto_instruction_decoder(
         skip_whitespaces(s)
         let (top, bottom) =
           if peek(s) == '[':
-            discard read(s, tk = tk_bracket)
+            discard read(s)
 
             skip_whitespaces(s)
             let top =
@@ -1026,7 +1063,7 @@ func get_auto_instruction_decoder(
                 -1
 
             skip_whitespaces(s)
-            assert matches(s, ':', tk = tk_separator),
+            assert matches(s, ':'),
               "(Late detection!): Expected slice syntax after base-16 number in bit pattern"
 
             skip_whitespaces(s)
@@ -1037,7 +1074,7 @@ func get_auto_instruction_decoder(
                 0
 
             skip_whitespaces(s)
-            assert matches(s, ']', tk = tk_bracket),
+            assert matches(s, ']'),
               "(Late detection!): Expected slice syntax after base-16 number in bit pattern"
 
             (top, bottom)
@@ -1106,24 +1143,24 @@ func get_auto_instruction_decoder(
         let bit_id =
           case peek(s)
           of ' ':
-            skip(s, tk = tk_whitespace)
+            skip(s)
             continue
           of '0':
             bit_length += 1
-            skip(s, tk = tk_bit_0)
+            skip(s)
             bfk_zero
           of '1':
             bit_length += 1
-            skip(s, tk = tk_bit_1)
+            skip(s)
             bfk_one
           of '?':
             bit_length += 1
-            skip(s, tk = tk_bit_dont_care)
+            skip(s)
             bfk_wildcard
           else:
             bit_length += 1
 
-            let c = read(s, tk = tk_field_name)
+            let c = read(s)
             var operand_index = bfk_invalid
             for i in countdown(cast[uint8](operand_names.high), 0):
               if operand_names[i][0] == c:
@@ -1142,7 +1179,7 @@ func get_auto_instruction_decoder(
           current.top += 1
       else:
         skip(s)
-        let operand_name = get_identifier(s, tk = tk_field_ref)
+        let operand_name = get_identifier(s)
         assert operand_name.len > 0,
           "(Late detection!): Expected an identifier after '%'"
 
@@ -1164,7 +1201,7 @@ func get_auto_instruction_decoder(
 
         skip_whitespaces(s)
         expect(
-          matches(s, '[', tk = tk_bracket),
+          matches(s, '['),
           translate(
             31337_48942522553057,
             "Expected slice syntax after field/pattern reference in bit pattern",
@@ -1180,7 +1217,7 @@ func get_auto_instruction_decoder(
 
         skip_whitespaces(s)
         expect(
-          matches(s, ':', tk = tk_separator),
+          matches(s, ':'),
           translate(
             31337_15904571494199,
             "Expected slice syntax after field/pattern reference in bit pattern",
@@ -1202,7 +1239,7 @@ func get_auto_instruction_decoder(
 
         skip_whitespaces(s)
         expect(
-          matches(s, ']', tk = tk_bracket),
+          matches(s, ']'),
           translate(
             31337_28197258085607,
             "Expected slice syntax after field/pattern reference in bit pattern",
@@ -1602,7 +1639,7 @@ func get_auto_instruction_decoder(
       )
     )
 
-func add_branch(
+proc add_branch(
     inst: var InstructionUnbranched,
     field_types: Table[FieldKind, FieldType],
     decoders: var Option[seq[InstructionDecoder]],
@@ -1620,7 +1657,7 @@ func add_branch(
     else:
       decoders = none(seq[InstructionDecoder])
 
-func parse_bit_pattern[T: InstructionUnbranched | InstructionDebranched](
+proc parse_bit_pattern[T: InstructionUnbranched | InstructionDebranched](
     s: var StreamSlice,
     is_patterns: set[uint8],
     inst: var T,
@@ -1628,7 +1665,7 @@ func parse_bit_pattern[T: InstructionUnbranched | InstructionDebranched](
     allow_unaligned_bit_pattern: static[bool] = false,
 ): WithError[string] =
   let cp = checkpoint(s)
-  let start = s.start
+  let start = cast[int32](s.start)
 
   var bit_length_known = true
   var bit_length = 0
@@ -1815,7 +1852,8 @@ func parse_bit_pattern[T: InstructionUnbranched | InstructionDebranched](
     else:
       bit_length += 1
 
-      let c = read(s, tk = tk_field_name)
+      let c = read(s, tk = tk_field_ref)
+      add_token(s, tk_new_token)
 
       var operand_index: uint8
       block BLK_FIND_OPERAND:
@@ -1832,7 +1870,7 @@ func parse_bit_pattern[T: InstructionUnbranched | InstructionDebranched](
 
   skip_whitespaces(s)
 
-  let finish = s.start
+  let finish = cast[int32](s.start)
   expect(
     matches(s, {'\n', '\0'}, tk = tk_whitespace),
     translate(31337_59388744207582, "Expected a newline at the end of the bit pattern"),
@@ -1853,9 +1891,9 @@ func parse_bit_pattern[T: InstructionUnbranched | InstructionDebranched](
       s.restore(cp)
       error(translate(31337_48639756889210, "The width of the instruction cannot be 0"))
 
-  result[1] = $s.get_slice(start, finish)
+  result[1] = $SourceSlice(start: start, finish: finish)
 
-func parse_virtual_operands[T: InstructionUnbranched | InstructionDebranched](
+proc parse_virtual_operands[T: InstructionUnbranched | InstructionDebranched](
     s: var StreamSlice,
     inst: var T,
     op_names: var seq[string],
@@ -1915,7 +1953,7 @@ func parse_virtual_operands[T: InstructionUnbranched | InstructionDebranched](
     )
     op_names.add(variable_name)
 
-func parse_assertions[T: InstructionUnbranched | InstructionDebranched](
+proc parse_assertions[T: InstructionUnbranched | InstructionDebranched](
     s: var StreamSlice,
     inst: var T,
     op_names: var seq[string],
@@ -1955,7 +1993,7 @@ func parse_assertions[T: InstructionUnbranched | InstructionDebranched](
 
     inst.asserts.add(Assertion(exp: expr, msg: msg))
 
-func parse_if_blocks(
+proc parse_if_blocks(
     s: var StreamSlice,
     is_patterns: set[uint8],
     field_types: Table[FieldKind, FieldType],
@@ -1990,13 +2028,13 @@ func parse_if_blocks(
     let bit_pattern = check(parse_bit_pattern(s, is_patterns, inst, op_names))
     check(add_branch(inst, field_types, decoders, expr, bit_pattern))
 
-func get_syntax_operand_names(
+proc get_syntax_operand_names(
     inst: InstructionUnbranched | InstructionDebranched
 ): seq[string] =
   for operand in inst.operands:
     result.add(operand.variable_name)
 
-func get_syntax_operand_labels_n_patterns(
+proc get_syntax_operand_labels_n_patterns(
     inst: InstructionUnbranched | InstructionDebranched
 ): tuple[labels: set[uint8], patterns: set[uint8]] =
   for idx, operand in inst.operands:
@@ -2008,7 +2046,7 @@ func get_syntax_operand_labels_n_patterns(
           result.labels.incl(cast[uint8](idx))
           break
 
-func parse_instruction_def*(
+proc parse_instruction_def*(
     s: var StreamSlice, isa_spec: IsaSpec, inst: InstructionDebranched
 ): WithError[InstructionDebranched] =
   var inst = inst
@@ -2031,7 +2069,7 @@ func parse_instruction_def*(
 
   result[1] = inst
 
-func parse_instruction_def(
+proc parse_instruction_def(
     s: var StreamSlice,
     isa_spec: var IsaSpec,
     field_names: HashSet[string],
@@ -2102,9 +2140,21 @@ func parse_instruction_def(
       skip_whitespaces(s)
 
       while peek(s) notin {'\n', '\0'}:
-        let char = read(s, tk = tk_text)
-        if char notin {'\r'}:
-          description.add(char)
+        if peek(s) == '%':
+          let cp = checkpoint(s)
+
+          add_token(s, tk_new_token)
+
+          skip(s)
+          let operand_name = get_identifier(s, tk = tk_field_ref)
+          if operand_name.len != 0:
+            continue
+
+          s.restore(cp)
+
+        let ch = read(s, tk = tk_text)
+        if ch notin {'\r'}:
+          description.add(ch)
 
     inst.description = description
 
@@ -2115,8 +2165,8 @@ func parse_instruction_def(
 
   isa_spec.instructions.add(inst)
 
-func parse_isa_spec_inner(
-    s: var StreamSlice, with_disassembly: bool, with_tokens: bool
+proc parse_isa_spec_inner(
+    s: var StreamSlice, with_disassembly: bool
 ): WithError[SpecParseResult] =
   result[1].spec.line_comments = @[";", "//"]
   result[1].spec.block_comments = @{"/*": "*/"}
@@ -2131,7 +2181,7 @@ func parse_isa_spec_inner(
     var seen_names: seq[string]
 
     while not (finished(s) or peek(s) == '['):
-      let name = $get_identifier(s)
+      let name = $get_identifier(s, tk = tk_keyword)
       if s.len == 0:
         error(
           translate(
@@ -2219,7 +2269,6 @@ func parse_isa_spec_inner(
     result[1].spec.field_types[fk_simm_1.succ(i - 1)] =
       FieldType(name: "", bit_length: i)
 
-  var field_names: HashSet[string]
   if matches(s, "[fields]", tk = tk_header):
     if not skip_newlines(s):
       error(translate(31337_72620639818015, "Expected newline after section header"))
@@ -2258,13 +2307,17 @@ func parse_isa_spec_inner(
 
         skip_whitespaces(s)
 
-        let field_name = get_identifier(s, tk = tk_field_name)
+        let field_name = get_field_identifier(s, tk = tk_field_name)
         if field_name.len == 0:
           if peek(s) == '\n':
             break
-          error(translate(31337_68587613470552, "Only letters and '_' can be used in field names."))
+          error(
+            translate(
+              31337_68587613470552, "Only letters and '_' can be used in field names."
+            )
+          )
 
-        field_names.incl($field_name)
+        result[1].spec.field_names.incl($field_name)
 
         skip_whitespaces(s)
 
@@ -2326,7 +2379,8 @@ func parse_isa_spec_inner(
           )
         )
 
-  let patterns = check(parse_section_pattern(s, result[1].spec, field_names))
+  let patterns =
+    check(parse_section_pattern(s, result[1].spec, result[1].spec.field_names))
 
   if not matches(s, "[instructions]", tk = tk_header):
     error(translate(31337_25123045290962, "Expected the [instructions] header here"))
@@ -2340,7 +2394,7 @@ func parse_isa_spec_inner(
   while peek(s) != '\0':
     add_token(s, tk_new_instruction)
     let (error_message, _) =
-      parse_instruction_def(s, result[1].spec, field_names, patterns)
+      parse_instruction_def(s, result[1].spec, result[1].spec.field_names, patterns)
     if error_message != "":
       error(error_message)
 
@@ -2349,26 +2403,77 @@ func parse_isa_spec_inner(
 
   for inst in result[1].spec.instructions:
     for syntax in inst.syntax:
-      if syntax.kind == sk_fixed_identifier and syntax.text notin field_names:
+      if syntax.kind == sk_fixed_identifier and
+          syntax.text notin result[1].spec.field_names:
         result[1].spec.mnemonics.incl(syntax.text)
 
   for pattern in result[1].spec.patterns:
     for syntax in pattern.inst.syntax:
-      if syntax.kind == sk_fixed_identifier and syntax.text notin field_names:
+      if syntax.kind == sk_fixed_identifier and
+          syntax.text notin result[1].spec.field_names:
         result[1].spec.mnemonics.incl(syntax.text)
 
-  if with_tokens:
-    result[1].tokens = collect_token_strings(s)
+  result[1].tokens = collect_tokens(s)
+  if result[1].tokens.len != 0:
+    var variables: seq[SourceSlice]
+    result[1].header_codes.add(0)
+    for token in result[1].tokens:
+      case token.tk
+      of tk_header:
+        case $SourceSlice(start: token.start, finish: token.finish)
+        of "[settings]":
+          result[1].header_codes.add(0)
+        of "[fields]":
+          result[1].header_codes.add(1)
+        of "[patterns]":
+          result[1].header_codes.add(2)
+        of "[instructions]":
+          result[1].header_codes.add(3)
+        else:
+          assert false,
+            "Unexpected header " & $SourceSlice(
+              start: token.start, finish: token.finish
+            )
+      of tk_new_instruction:
+        variables.set_len(0)
+      of tk_pattern_variable:
+        result[1].id_codes.add(cast[uint8](variables.len))
+        variables.add(SourceSlice(start: token.start, finish: token.finish))
+      of tk_pattern_variable_ref:
+        result[1].id_codes.add(uint8.high)
+        for idx, name in variables:
+          if name == SourceSlice(start: token.start, finish: token.finish):
+            result[1].id_codes[^1] = cast[uint8](idx)
+            break
+      of tk_identifier:
+        result[1].id_codes.add(cast[uint8](variables.len))
+        # +1 to skip the '%' character in the identifier
+        variables.add(SourceSlice(start: token.start + 1, finish: token.finish))
+      of tk_field_ref:
+        result[1].id_codes.add(uint8.high)
+        if get_char(token.start) == '%':
+          for idx, name in variables:
+            if name == SourceSlice(start: token.start + 1, finish: token.finish):
+              result[1].id_codes[^1] = cast[uint8](idx)
+              break
+        else:
+          for idx, name in variables:
+            if get_char(name.start) == get_char(token.start):
+              result[1].id_codes[^1] = cast[uint8](idx)
+              break
+      else:
+        continue
 
-func parse_isa_spec*(
+proc parse_isa_spec*(
     file_name: string,
     source: string,
     with_disassembly: bool = false,
     with_tokens: bool = false,
 ): SpecParseResult =
-  var s = new_stream_slice(source, with_tokens = with_tokens)
+  var s =
+    new_stream_slice(source, with_tokens = with_tokens, clear_global_string = false)
 
-  let (err, ret) = parse_isa_spec_inner(s, with_disassembly, with_tokens)
+  let (err, ret) = parse_isa_spec_inner(s, with_disassembly)
   if err != "":
     return SpecParseResult(error: LineMessage(line: get_line_number(s), message: err))
 

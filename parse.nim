@@ -1,6 +1,7 @@
 import std/[hashes, options, sets, setutils, strformat, strutils, tables]
 
 import source, translations
+export source
 
 type TokenKind* = enum
   tk_none # Will be skipped by `add_token`
@@ -32,27 +33,25 @@ type TokenKind* = enum
 
   # Control instructions
   tk_new_instruction
+  tk_new_line
+  tk_new_token # Used to break 2 tokens of the same kind into 2, e.g. for highlighting
 
-const CONTROL_TOKENS = {tk_new_instruction}
+const CONTROL_TOKENS = {tk_new_instruction, tk_new_token}
 
 type Token* = object
-  start*: int
-  finish*: int
-  tk*: TokenKind
-
-type TokenString* = object
-  s*: string
+  start*: int32
+  finish*: int32
   tk*: TokenKind
 
 type StreamSlice* = object
-  tokens: ref (int, seq[Token])
+  tokens: ref (int32, seq[Token])
   start*: int
   finish*: int
 
 type RestorePoint* = object
   s: StreamSlice
   token_count: int
-  last_token_finish: int
+  last_token_finish: int32
 
 type ParseError* = object of ValueError
   line*: int
@@ -60,81 +59,77 @@ type ParseError* = object of ValueError
 const IDENTIFIER_FIRST =
   setutils.toSet("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
 const IDENTIFIER_NEXT =
-  setutils.toSet("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")
+  setutils.toSet("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 const QUOTES* = {'"', '\'', '`'}
 const WHITESPACES* = {' ', '\t', '\r'}
 
 converter to_stream_slice*(s: SourceSlice): StreamSlice =
   return StreamSlice(start: s.start, finish: s.finish)
 
-func clear_global_string*() =
-  {.noSideEffect.}:
-    shared_source.set_len(0)
+proc to_source_slice*(s: StreamSlice): SourceSlice =
+  return SourceSlice(start: cast[int32](s.start), finish: cast[int32](s.finish))
 
-func new_stream_slice*(source: string, with_tokens = false): StreamSlice =
-  {.noSideEffect.}:
-    let old_len = shared_source.len
-    shared_source.add(source)
-    result = StreamSlice(start: old_len, finish: shared_source.len)
-    if with_tokens:
-      result.tokens = new((int, seq[Token]))
-      result.tokens[0] = old_len
+proc clear_global_string*() =
+  shared_source.set_len(0)
 
-func new_source_slice*(source: string): SourceSlice =
-  {.noSideEffect.}:
-    let old_len = shared_source.len
-    shared_source.add(source)
-    return SourceSlice(start: old_len.int32, finish: shared_source.len.int32)
+proc new_stream_slice*(
+    source: string, with_tokens = false, clear_global_string = true
+): StreamSlice =
+  if clear_global_string:
+    clear_global_string()
 
-func empty_slice*(s: StreamSlice): StreamSlice =
+  let old_len = shared_source.len
+  shared_source.add(source)
+  result = StreamSlice(start: old_len, finish: shared_source.len)
+  if with_tokens:
+    result.tokens = new((int32, seq[Token]))
+    result.tokens[0] = cast[int32](old_len)
+
+proc new_source_slice*(source: string): SourceSlice =
+  let old_len = shared_source.len
+  shared_source.add(source)
+  return
+    SourceSlice(start: cast[int32](old_len), finish: cast[int32](shared_source.len))
+
+proc empty_slice*(s: StreamSlice): StreamSlice =
   result = s
   result.finish = s.start
 
-func finished*(s: StreamSlice): bool =
+proc finished*(s: StreamSlice): bool =
   return s.start >= s.finish
 
-func len*(s: StreamSlice): int =
+proc len*(s: StreamSlice): int =
   return s.finish - s.start
 
-func `$`*(s: StreamSlice): string =
-  {.noSideEffect.}:
-    return shared_source[s.start ..< s.finish]
+proc `$`*(s: StreamSlice): string =
+  return shared_source[s.start ..< s.finish]
 
-func `[]`*(s: StreamSlice, index: int): char =
-  {.noSideEffect.}:
-    if s.start + index < 0 or s.start + index >= s.finish:
-      return
-    return shared_source[s.start + index]
+proc `[]`*(s: StreamSlice, index: int): char =
+  if s.start + index < 0 or s.start + index >= s.finish:
+    return
+  return shared_source[s.start + index]
 
-func `[]`*(s: StreamSlice, index: BackwardsIndex): char =
-  {.noSideEffect.}:
-    let i = s.finish - index.int
-    if i < 0:
-      return
-    return shared_source[i]
+proc `[]`*(s: StreamSlice, index: BackwardsIndex): char =
+  let i = s.finish - index.int
+  if i < 0:
+    return
+  return shared_source[i]
 
-func `[]`*(s: StreamSlice, index: HSlice): StreamSlice =
+proc `[]`*(s: StreamSlice, index: HSlice): StreamSlice =
   result = s
   result.start += index.a
   result.finish -= index.b.int - 1
 
-func contains*(s: StreamSlice, c: char): bool =
-  {.noSideEffect.}:
-    for i in s.start ..< s.finish:
-      if shared_source[i] == c:
-        return true
-    return false
+proc contains*(s: StreamSlice, c: char): bool =
+  for i in s.start ..< s.finish:
+    if shared_source[i] == c:
+      return true
+  return false
 
-func get_slice*(s: StreamSlice, start: int, finish: int): StreamSlice =
-  result = s
-  result.start = start
-  result.finish = finish
+proc get_char*(index: int): char =
+  return shared_source[index]
 
-func get_string*(s: StreamSlice, start: int, finish: int): string =
-  {.noSideEffect.}:
-    return $shared_source[start .. finish - 1]
-
-func checkpoint*(s: StreamSlice): RestorePoint =
+proc checkpoint*(s: StreamSlice): RestorePoint =
   result.s = s
 
   if isNil(s.tokens):
@@ -147,7 +142,7 @@ func checkpoint*(s: StreamSlice): RestorePoint =
     else:
       0
 
-func restore*(s: var StreamSlice, cp: RestorePoint) =
+proc restore*(s: var StreamSlice, cp: RestorePoint) =
   s = cp.s
 
   if isNil(s.tokens):
@@ -158,27 +153,18 @@ func restore*(s: var StreamSlice, cp: RestorePoint) =
   if cp.token_count > 0:
     s.tokens[1][^1].finish = cp.last_token_finish
 
-func to_token_string*(s: StreamSlice, t: Token): TokenString =
-  TokenString(s: $s.get_slice(t.start, t.finish), tk: t.tk)
-
-func collect_tokens*(s: StreamSlice): seq[Token] =
+proc collect_tokens*(s: StreamSlice): seq[Token] =
   if not isNil(s.tokens):
     return s.tokens[1]
 
-func collect_token_strings*(s: StreamSlice): seq[TokenString] =
-  if not isNil(s.tokens):
-    result.set_len(s.tokens[1].len)
-    for i, t in s.tokens[1]:
-      result[i] = to_token_string(s, t)
-
-func restore_tokens*(s: var StreamSlice, tokens: seq[Token]) =
+proc restore_tokens*(s: var StreamSlice, tokens: seq[Token]) =
   if not isNil(s.tokens):
     s.tokens[1] = tokens
 
-func stop_tokenization*(s: var StreamSlice) =
+proc stop_tokenization*(s: var StreamSlice) =
   s.tokens = nil
 
-func add_token*(s: StreamSlice, tk: TokenKind) =
+proc add_token*(s: StreamSlice, tk: TokenKind) =
   # Adds a token starting from the end of the last token to the start of s
   if tk == tk_none or isNil(s.tokens):
     return
@@ -189,8 +175,7 @@ func add_token*(s: StreamSlice, tk: TokenKind) =
     else:
       s.tokens[1][^1].finish
 
-  {.noSideEffect.}:
-    let finish = s.start.min(shared_source.len)
+  let finish = cast[int32](s.start.min(shared_source.len))
 
   if tk in CONTROL_TOKENS:
     assert start == finish
@@ -201,55 +186,62 @@ func add_token*(s: StreamSlice, tk: TokenKind) =
     return
   assert finish > start,
     &"Invalid call to add_token, forgot to restore properly? (start={start}, finish={finish})"
-  if s.tokens[1].len > 0 and s.tokens[1][^1].tk == tk:
-    s.tokens[1][^1].finish = finish
-  else:
-    s.tokens[1].add(Token(start: start, finish: finish, tk: tk))
 
-func change_token_kind*(s: StreamSlice, expected: TokenKind, new_token: TokenKind) =
+  if s.tokens[1].len == 0 or s.tokens[1][^1].tk != tk:
+    s.tokens[1].add(Token(start: start, finish: start, tk: tk))
+
+  for i in start ..< finish:
+    if shared_source[i] == '\n':
+      if s.tokens[1][^1].start == s.tokens[1][^1].finish:
+        s.tokens[1].set_len(s.tokens[1].len - 1)
+      s.tokens[1].add(Token(start: i, finish: i + 1, tk: tk_new_line))
+      s.tokens[1].add(Token(start: i + 1, finish: i + 1, tk: tk))
+    else:
+      s.tokens[1][^1].finish += 1
+
+  if s.tokens[1][^1].start == s.tokens[1][^1].finish:
+    s.tokens[1].set_len(s.tokens[1].len - 1)
+
+proc change_token_kind*(s: StreamSlice, expected: TokenKind, new_token: TokenKind) =
   if isNil(s.tokens):
     return
 
   assert s.tokens[1][^1].tk == expected
   s.tokens[1][^1].tk = new_token
 
-func peek*(s: StreamSlice): char =
-  {.noSideEffect.}:
-    if s.start >= s.finish:
-      return
-    return shared_source[s.start]
+proc peek*(s: StreamSlice): char =
+  if s.start >= s.finish:
+    return
+  return shared_source[s.start]
 
-func peek*(s: StreamSlice, offset: int): char =
-  {.noSideEffect.}:
-    let i = s.start + offset
-    if i >= s.finish:
-      return
-    return shared_source[i]
+proc peek*(s: StreamSlice, offset: int): char =
+  let i = s.start + offset
+  if i >= s.finish:
+    return
+  return shared_source[i]
 
-func skip*(s: var StreamSlice, amount = 1, tk = tk_none) =
+proc skip*(s: var StreamSlice, amount = 1, tk = tk_none) =
   s.start += amount
   if s.start > s.finish:
     s.start = s.finish
   add_token(s, tk)
 
-func read*(s: var StreamSlice, tk = tk_none): char =
-  {.noSideEffect.}:
-    if s.start > shared_source.high:
-      return
-    result = shared_source[s.start]
-    s.start += 1
-    add_token(s, tk)
+proc read*(s: var StreamSlice, tk = tk_none): char =
+  if s.start > shared_source.high:
+    return
+  result = shared_source[s.start]
+  s.start += 1
+  add_token(s, tk)
 
-func take*(s: var StreamSlice, c: char): bool =
-  {.noSideEffect.}:
-    if s.start > shared_source.high:
-      return
-    result = shared_source[s.start] == c
+proc take*(s: var StreamSlice, c: char): bool =
+  if s.start > shared_source.high:
+    return
+  result = shared_source[s.start] == c
 
   if result:
     s.start += 1
 
-func matches*(s: var StreamSlice, value: string, increment = true, tk = tk_none): bool =
+proc matches*(s: var StreamSlice, value: string, increment = true, tk = tk_none): bool =
   for i in 0 .. value.high:
     if peek(s, i) != value[i]:
       return false
@@ -258,14 +250,14 @@ func matches*(s: var StreamSlice, value: string, increment = true, tk = tk_none)
     add_token(s, tk)
   return true
 
-func matches*(s: var StreamSlice, value: char, increment = true, tk = tk_none): bool =
+proc matches*(s: var StreamSlice, value: char, increment = true, tk = tk_none): bool =
   if peek(s) == value:
     if increment:
       s.start += 1
       add_token(s, tk)
     return true
 
-func matches*(
+proc matches*(
     s: var StreamSlice, value: set[char], increment = true, tk = tk_none
 ): bool =
   if peek(s) in value:
@@ -274,7 +266,7 @@ func matches*(
       add_token(s, tk)
     return true
 
-func skip_comment*(
+proc skip_comment*(
     s: var StreamSlice,
     line_comments: openArray[string] = [";", "//"],
     block_comments: openArray[(string, string)] = [("/*", "*/")],
@@ -295,7 +287,7 @@ func skip_comment*(
       add_token(s, tk_comment)
       return (true, 0)
 
-func skip_whitespaces*(
+proc skip_whitespaces*(
     s: var StreamSlice, line_comments = @[";", "//"], block_comments = @{"/*": "*/"}
 ) =
   while peek(s) in WHITESPACES:
@@ -304,7 +296,7 @@ func skip_whitespaces*(
   if skip_comment(s, line_comments, block_comments)[0]:
     skip_whitespaces(s)
 
-func skip_newlines*(
+proc skip_newlines*(
     s: var StreamSlice, line_comments = @[";", "//"], block_comments = @{"/*": "*/"}
 ): bool {.discardable.} =
   var any_newline = false
@@ -326,7 +318,7 @@ template on_err*[T](inp: (string, T), callback: untyped): T =
   else:
     res
 
-func get_identifier*(s: var StreamSlice, tk = tk_identifier): StreamSlice =
+proc get_identifier*(s: var StreamSlice, tk = tk_identifier): StreamSlice =
   result = s
   result.finish = s.start
 
@@ -341,19 +333,25 @@ func get_identifier*(s: var StreamSlice, tk = tk_identifier): StreamSlice =
     result.finish += 1
   add_token(s, tk)
 
-func get_sub_identifier*(s: var StreamSlice, tk = tk_identifier): StreamSlice =
-  # Parse an identifier that can start with a number
+proc get_field_identifier*(s: var StreamSlice, tk = tk_identifier): StreamSlice =
+  # Parse an identifier that can include '.'
 
   result = s
   result.finish = s.start
 
-  while peek(s) in IDENTIFIER_NEXT:
+  if peek(s) notin IDENTIFIER_FIRST:
+    return
+
+  skip(s)
+  result.finish += 1
+
+  while peek(s) in IDENTIFIER_NEXT + {'.'}:
     skip(s)
     result.finish += 1
   add_token(s, tk)
 
-func get_number(
-    s: var StreamSlice, base: var int, optional_start_symbols: set[char]
+proc get_number(
+    s: var StreamSlice, base: var int, optional_start_symbols: set[char], tk = tk_number
 ): (string, StreamSlice) =
   result[1] = s
   result[1].finish = s.start
@@ -371,7 +369,7 @@ func get_number(
       while peek(s) in HEX:
         skip(s)
         result[1].finish += 1
-      add_token(s, tk_number)
+      add_token(s, tk)
       base = 16
       return result
     if peek(s, 1) == 'o':
@@ -382,7 +380,7 @@ func get_number(
       while peek(s) in OCT:
         skip(s)
         result[1].finish += 1
-      add_token(s, tk_number)
+      add_token(s, tk)
       base = 8
       return result
     if peek(s, 1) == 'b':
@@ -393,7 +391,7 @@ func get_number(
       while peek(s) in BIN:
         skip(s)
         result[1].finish += 1
-      add_token(s, tk_number)
+      add_token(s, tk)
       base = 2
       return result
 
@@ -408,28 +406,32 @@ func get_number(
   while peek(s) in DEC_NEXT:
     skip(s)
     result[1].finish += 1
-  add_token(s, tk_number)
+  add_token(s, tk)
   base = 10
 
-func get_signed*(s: var StreamSlice, base: var int): (string, StreamSlice) =
-  result = get_number(s, base, {'-', '+'})
+proc get_signed*(
+    s: var StreamSlice, base: var int, tk = tk_number
+): (string, StreamSlice) =
+  result = get_number(s, base, {'-', '+'}, tk)
   if result[0].len > 0:
     result[0] = translate(31337_73973243772156, "Expected a signed number literal")
 
-func get_signed*(s: var StreamSlice): (string, StreamSlice) =
+proc get_signed*(s: var StreamSlice, tk = tk_number): (string, StreamSlice) =
   var base: int
-  return get_signed(s, base)
+  return get_signed(s, base, tk)
 
-func get_unsigned*(s: var StreamSlice, base: var int): (string, StreamSlice) =
-  result = get_number(s, base, {})
+proc get_unsigned*(
+    s: var StreamSlice, base: var int, tk = tk_number
+): (string, StreamSlice) =
+  result = get_number(s, base, {}, tk)
   if result[0].len > 0:
     result[0] = translate(31337_71666516845083, "Expected an unsigned number literal")
 
-func get_unsigned*(s: var StreamSlice): (string, StreamSlice) =
+proc get_unsigned*(s: var StreamSlice, tk = tk_number): (string, StreamSlice) =
   var base: int
-  return get_unsigned(s, base)
+  return get_unsigned(s, base, tk)
 
-func get_hex*(s: var StreamSlice, prefix: string = "0x"): (string, StreamSlice) =
+proc get_hex*(s: var StreamSlice, prefix: string = "0x"): (string, StreamSlice) =
   result[1] = s
   result[1].finish = s.start
 
@@ -447,7 +449,7 @@ func get_hex*(s: var StreamSlice, prefix: string = "0x"): (string, StreamSlice) 
   add_token(s, tk_number)
   return result
 
-func xdigit_to_value*(c: char): int =
+proc xdigit_to_value*(c: char): int =
   # Assumes that c has already been verified
   if c in DIGITS:
     return c.ord - '0'.ord
@@ -455,7 +457,7 @@ func xdigit_to_value*(c: char): int =
     return c.ord - 'A'.ord + 10
   return c.ord - 'a'.ord + 10
 
-func parse_unsigned*(s: StreamSlice): (string, uint64) =
+proc parse_unsigned*(s: StreamSlice): (string, uint64) =
   var start_digits = 0
   if s[0] == '-':
     return (translate(31337_51855228989260, "Invalid unsigned int literal"), 0'u64)
@@ -504,7 +506,7 @@ func parse_unsigned*(s: StreamSlice): (string, uint64) =
 
   return ("", num)
 
-func parse_signed*(s: StreamSlice): (string, uint64) =
+proc parse_signed*(s: StreamSlice): (string, uint64) =
   var is_negative = false
   var start_digits = 0
   if s[0] == '-':
@@ -563,23 +565,22 @@ func parse_signed*(s: StreamSlice): (string, uint64) =
 
   return ("", num)
 
-func get_line_number*(s: StreamSlice): int =
-  {.noSideEffect.}:
-    var line = 1
-    for i in 0 ..< shared_source.len.min(s.start):
-      if shared_source[i] == '\n':
-        line += 1
-    return line
+proc get_line_number*(s: StreamSlice): int =
+  var line = 1
+  for i in 0 ..< shared_source.len.min(s.start):
+    if shared_source[i] == '\n':
+      line += 1
+  return line
 
-func newParseError(s: StreamSlice, msg: string): ref ParseError =
+proc newParseError(s: StreamSlice, msg: string): ref ParseError =
   (ref ParseError)(msg: msg, parent: nil, line: get_line_number(s))
 
-func `?`*[T](input: (string, T)): T =
+proc `?`*[T](input: (string, T)): T =
   if input[0] != "":
     raise newException(ParseError, input[0])
   return input[1]
 
-func `?`*(input: (string, StreamSlice)): StreamSlice =
+proc `?`*(input: (string, StreamSlice)): StreamSlice =
   if input[0] != "":
     raise newException(
       ParseError,
@@ -589,7 +590,7 @@ func `?`*(input: (string, StreamSlice)): StreamSlice =
     )
   return input[1]
 
-func get_size*(s: var StreamSlice): (string, uint64, bool) =
+proc get_size*(s: var StreamSlice): (string, uint64, bool) =
   let cp = checkpoint(s)
 
   if peek(s) notin {'U', 'S'}:
@@ -599,11 +600,10 @@ func get_size*(s: var StreamSlice): (string, uint64, bool) =
 
   result[2] = read(s) == 'S'
 
-  let s_number = get_unsigned(s).on_err:
+  let s_number = get_unsigned(s, tk = tk_type_name).on_err:
+    s.restore(cp)
     result[0] = err
     return
-
-  change_token_kind(s, tk_number, tk_type_name)
 
   if s_number.len == 0:
     s.restore(cp)
@@ -618,60 +618,46 @@ func get_size*(s: var StreamSlice): (string, uint64, bool) =
   result[1] = number
 
 iterator items*(s: StreamSlice): char =
-  {.noSideEffect.}:
-    var i = s.start
-    while i < s.finish:
-      yield shared_source[i]
-      i += 1
+  var i = s.start
+  while i < s.finish:
+    yield shared_source[i]
+    i += 1
 
 iterator pairs*(s: StreamSlice): (int, char) =
-  {.noSideEffect.}:
-    var i = s.start
-    while i < s.finish:
-      yield (i - s.start, shared_source[i])
-      i += 1
+  var i = s.start
+  while i < s.finish:
+    yield (i - s.start, shared_source[i])
+    i += 1
 
-func `==`*(a: StreamSlice, b: StreamSlice): bool =
-  {.noSideEffect.}:
-    if a.start == b.start and a.finish == b.finish:
-      return true
-    if a.len != b.len:
-      return false
-    for i, c in a:
-      if b[i] != c:
-        return false
+proc `==`*(a: StreamSlice, b: StreamSlice): bool =
+  if a.start == b.start and a.finish == b.finish:
     return true
-
-func `==`*(a: StreamSlice, b: string): bool =
-  {.noSideEffect.}:
-    if a.len != b.len:
+  if a.len != b.len:
+    return false
+  for i, c in a:
+    if b[i] != c:
       return false
-    for i, c in a:
-      if b[i] != c:
-        return false
-    return true
+  return true
 
-func `==`*(a: string, b: StreamSlice): bool =
+proc `==`*(a: StreamSlice, b: string): bool =
+  if a.len != b.len:
+    return false
+  for i, c in a:
+    if b[i] != c:
+      return false
+  return true
+
+proc `==`*(a: string, b: StreamSlice): bool =
   return b == a
 
-func `&`*(a: StreamSlice, b: StreamSlice): StreamSlice =
-  return new_stream_slice($a & $b)
+proc hash*(s: StreamSlice): Hash =
+  var # Needed for contexts to be keys in maps
+    h: Hash = 0
+  for c in s:
+    h = h !& hash(c)
+  result = !$h
 
-func `&`*(a: StreamSlice, b: string): StreamSlice =
-  return new_stream_slice($a & $b)
-
-func `&`*(a: string, b: StreamSlice): StreamSlice =
-  return new_stream_slice($a & $b)
-
-func hash*(s: StreamSlice): Hash =
-  # Needed for contexts to be keys in maps
-  {.noSideEffect.}:
-    var h: Hash = 0
-    for c in s:
-      h = h !& hash(c)
-    result = !$h
-
-func get_enum*[T](
+proc get_enum*[T](
     s: var StreamSlice, options: openArray[(string, T)], tk = tk_identifier
 ): (string, T) =
   for (str, value) in options:
@@ -698,7 +684,7 @@ func get_enum*[T](
       default(T),
     )
 
-func find*[T: string | char](
+proc find*[T: string | char](
     s: var StreamSlice, candidates: openArray[T], tk = tk_none
 ): int =
   for i, candidate in candidates:
@@ -706,14 +692,14 @@ func find*[T: string | char](
       return i
   return -1
 
-func find*[T: string | char, U](
+proc find*[T: string | char, U](
     s: var StreamSlice, candidates: openArray[(T, U)], tk = tk_none
 ): Option[U] =
   for candidate in candidates:
     if matches(s, candidate[0], tk = tk):
       return candidate[1].some
 
-func get_bool*(s: var StreamSlice): (string, bool) =
+proc get_bool*(s: var StreamSlice): (string, bool) =
   let index = find(s, ["false", "true"], tk = tk_literal)
 
   if index == -1:
@@ -721,7 +707,7 @@ func get_bool*(s: var StreamSlice): (string, bool) =
 
   return ("", bool(index))
 
-func get_string*(
+proc get_string*(
     s: var StreamSlice, tk = tk_string, tk_quote = tk
 ): (string, StreamSlice) =
   let cp = s.checkpoint()
@@ -752,7 +738,7 @@ func get_string*(
   result[1].start = cp.s.start + 1
   result[1].finish = s.start - 1
 
-func descape_string_content*(s: StreamSlice): (string, string) =
+proc descape_string_content*(s: StreamSlice): (string, string) =
   var it = s
   while not it.finished():
     let c = it.read()
@@ -814,7 +800,7 @@ func descape_string_content*(s: StreamSlice): (string, string) =
         "",
       )
 
-func make_escaped_string*(s: string, quote = '"'): string =
+proc make_escaped_string*(s: string, quote = '"'): string =
   result &= quote
   for c in s:
     if c in {quote, '\\'}:
@@ -825,7 +811,7 @@ func make_escaped_string*(s: string, quote = '"'): string =
       result &= c
   result &= quote
 
-func parse_string*(s: StreamSlice): (string, string) =
+proc parse_string*(s: StreamSlice): (string, string) =
   # To be used with results from get_list_value
   var it = s
   let content = it.get_string().on_err:
@@ -891,24 +877,23 @@ proc skip_encapsulation*(s: var StreamSlice) =
   for _ in get_encapsulation(s, tk_none):
     discard
 
-func from_line_start*(s: StreamSlice): StreamSlice =
-  {.noSideEffect.}:
-    result = s
-    # Go back one if we are at a newline
-    if result.start > 0 and peek(result) == '\n':
-      result.start -= 1
+proc from_line_start*(s: StreamSlice): StreamSlice =
+  result = s
+  # Go back one if we are at a newline
+  if result.start > 0 and peek(result) == '\n':
+    result.start -= 1
 
-    # Seek backwards until the start of the line
-    while result.start > 0 and peek(result) != '\n':
-      result.start -= 1
+  # Seek backwards until the start of the line
+  while result.start > 0 and peek(result) != '\n':
+    result.start -= 1
 
-    # Go forwards from the start of that line to the end
-    result.start += 1
-    result.finish = result.start
-    while result.finish < s.len and shared_source[result.finish] != '\n':
-      result.finish += 1
+  # Go forwards from the start of that line to the end
+  result.start += 1
+  result.finish = result.start
+  while result.finish < s.len and shared_source[result.finish] != '\n':
+    result.finish += 1
 
-func from_line_start_to_here*(s: StreamSlice): StreamSlice =
+proc from_line_start_to_here*(s: StreamSlice): StreamSlice =
   result = s
   result.finish = s.start
 
@@ -923,7 +908,7 @@ func from_line_start_to_here*(s: StreamSlice): StreamSlice =
   if peek(result) == '\n':
     result.start += 1
 
-func get_list_value(s: var StreamSlice): (string, StreamSlice) =
+proc get_list_value(s: var StreamSlice): (string, StreamSlice) =
   # This function is not allowed to call add_token with tk!=tk_none
   let start = s.start
 
@@ -1025,7 +1010,7 @@ proc get_whole_table*(s: var StreamSlice): OrderedTable[StreamSlice, StreamSlice
     else:
       result[key] = value
 
-func get_table_value*(s: var StreamSlice): string =
+proc get_table_value*(s: var StreamSlice): string =
   skip_whitespaces(s)
 
   var closing_char: char

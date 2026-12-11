@@ -198,6 +198,7 @@ for (kind, test_dir) in TEST_PATH.walk_dir():
 
     let spec_source = readFile(tests.spec_file)
     spec_time -= timer()
+    clear_global_string()
     let spec_result = parse_isa_spec(tests.spec_file, spec_source)
     spec_time += timer()
 
@@ -210,7 +211,9 @@ for (kind, test_dir) in TEST_PATH.walk_dir():
         let expected_tokens = readFile(tests.spec_tokens_file).splitLines()
         var error_count = 0
       for i, token in spec_result.tokens:
-        let text = ($token.s).replace("\n", "\\n").replace("\r", "\\r")
+        let text = ($SourceSlice(start: token.start, finish: token.finish))
+          .replace("\n", "\\n")
+          .replace("\r", "\\r")
         let expected_line = &"{token.tk}: `{text}`"
         when GENERATE_TOKEN_LIST:
           if i != 0:
@@ -285,6 +288,7 @@ for (kind, test_dir) in TEST_PATH.walk_dir():
 
       var instructions = -instruction_count
       var time_take = -timer()
+      clear_global_string()
       let asm_result = assemble(
         TEST_PATH, asm_test.source_file.relative_path(TEST_PATH), isa_spec, asm_source
       )

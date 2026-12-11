@@ -10,5 +10,5 @@ r6  110
 r7  111
 
 [instructions]
-mov  %%%a(register) , %%%b(register)
+mov  %% %a(register) , %% %b(register)
 01aaabbb
