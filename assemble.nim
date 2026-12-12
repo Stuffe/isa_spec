@@ -1750,6 +1750,7 @@ proc assembly_describe_top_file(
 
 proc assembly_start*(slice: StreamSlice, isa_spec: IsaSpec): SourceAssemblyContext =
   result.ir.isa_spec = isa_spec
+  result.ir.resolved_patterns[""] = InstructionDebranched()
   result.sources.add(SourceParseState(s: slice))
 
 proc assembly_start*(
@@ -1765,9 +1766,13 @@ proc assembly_start*(
 
   result.base_path = base_path
 
+proc create_ir_ctx_from_isa_spec*(isa_spec: IsaSpec): IrAssemblyContext =
+  result.isa_spec = isa_spec
+  result.resolved_patterns[""] = InstructionDebranched()
+  result.ir_arr.add(ImRepr(kind: irk_include))
+
 proc assemble_source_to_ir*(ctx: SourceAssemblyContext): IrAssemblyContext =
   var ctx = ctx
-  ctx.ir.resolved_patterns[""] = InstructionDebranched()
   ctx.ir.ir_arr.add(
     ImRepr(
       line: ctx.sources[^1].line,
