@@ -185,10 +185,9 @@ proc get_lexer_token_hash*(
     hash_index = (hash_index + value.index) mod HASH_BITS
 
 proc get_lexer_tokens*(
-    s: var StreamSlice,
-    line_comments: seq[string],
-    block_comments: seq[(string, string)],
+    s: SourceSlice, line_comments: seq[string], block_comments: seq[(string, string)]
 ): seq[LexerToken] =
+  var s = s.to_stream_slice()
   skip_asm_whitespaces(s, line_comments, block_comments)
   while peek(s) notin {'\0', '\n'}:
     var token: LexerToken
@@ -203,7 +202,17 @@ proc get_lexer_tokens*(
 
       let (_, number) = get_signed(s)
       if number.len > 0:
-        token = LexerToken(kind: ltk_number, text: number.to_source_slice())
+        let text = number.to_source_slice()
+        let (err_uimm, uimm) = parse_unsigned(number)
+        if err_uimm == "":
+          token = LexerToken(kind: ltk_number, num_value: uimm, text: text)
+        else:
+          let (err_simm, simm) = parse_signed(number)
+          if err_simm == "":
+            token = LexerToken(kind: ltk_number, num_value: simm, text: text)
+          else:
+            token = LexerToken(kind: ltk_number, text: text)
+
         break BLK_FIND_TOKEN
 
       s.restore(cp)

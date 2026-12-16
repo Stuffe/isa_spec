@@ -9,6 +9,8 @@ import isa_spec
 
 var instruction_count* = 0
 
+const ERR_SRC_SLICE = SourceSlice(start: int32.high, finish: int32.high)
+
 type
   OperandName = object
     kind: TokenKind
@@ -770,7 +772,7 @@ proc parse_instruction_syntax_part(
 
           let options = inst.operands[operand_index].options
           var op_value: OperandValue
-          var op_name: OperandName
+          var op_name = OperandName(value: ERR_SRC_SLICE)
           var err_msg: string
           var err_sub_priority: int
 
@@ -846,39 +848,18 @@ proc parse_instruction_syntax_part(
                   )
                 continue
 
-              # Signed immediate
-              if field in {fk_simm_1 .. fk_simm_64}:
-                let (err_simm, num) = parse_signed(token_0.text)
-                if err_simm != "" or not num.in_range(field):
-                  if err_msg == "" or err_sub_priority < 1:
-                    err_msg = translate(
-                      31337_53378617686677,
-                      "Value {num} outside of range for {field}",
-                      ("num", token_0.text),
-                      ("field", field),
-                    )
-                    err_sub_priority = 1
-                  continue
-
-                op_value = OperandValue(kind: ok_fixed, value: num)
-                op_name = OperandName(kind: tk_number, value: token_0.text)
-                ret.tokens.add(tk_number)
-                break
-
-              # Unsigned immediate
-              let (err_uimm, num) = parse_unsigned(token_0.text)
-              if err_uimm != "" or not num.in_range(field):
-                if err_msg == "" or err_sub_priority < 1:
-                  err_msg = translate(
-                    31337_12097260550100,
-                    "Value {num} outside of range for {field}",
-                    ("num", token_0.text),
-                    ("field", field),
-                  )
-                  err_sub_priority = 1
+              # Immediate
+              if not token_0.num_value.in_range(field):
+                err_msg = translate(
+                  31337_53378617686677,
+                  "Value {num} outside of range for {field}",
+                  ("num", token_0.text),
+                  ("field", field),
+                )
+                err_sub_priority = 1
                 continue
 
-              op_value = OperandValue(kind: ok_fixed, value: num)
+              op_value = OperandValue(kind: ok_fixed, value: token_0.num_value)
               op_name = OperandName(kind: tk_number, value: token_0.text)
               ret.tokens.add(tk_number)
               break
@@ -905,7 +886,7 @@ proc parse_instruction_syntax_part(
                   op_name = OperandName(kind: tk_field_name, value: const_name)
                   ret.tokens.add(tk_field_name)
                   break
-              if op_name.value.len > 0:
+              if op_name.value.start != ERR_SRC_SLICE.start:
                 break
 
               # TODO: Add multiple field types to error message if multiple are allowed
@@ -918,7 +899,7 @@ proc parse_instruction_syntax_part(
                 )
                 continue
 
-          if op_name.value.len == 0:
+          if op_name.value.start == ERR_SRC_SLICE.start:
             best_err.merge_err(err_msg, operand_index, err_sub_priority)
             break BLK_OUTER
 
@@ -1415,7 +1396,7 @@ proc parse_label_declaration(
   if label in isa_spec.mnemonics:
     result[0] = alpki_error
     result[1].error = translate(
-      31337,
+      31337_55989745352194,
       "'{constant_name}' shadows an instruction mnemonic",
       ("constant_name", label),
     )
@@ -1424,7 +1405,9 @@ proc parse_label_declaration(
   if label in isa_spec.field_names:
     result[0] = alpki_error
     result[1].error = translate(
-      31337, "'{constant_name}' shadows a field name", ("constant_name", label)
+      31337_55713027831095,
+      "'{constant_name}' shadows a field name",
+      ("constant_name", label),
     )
     return
 
@@ -1477,7 +1460,7 @@ proc parse_const_definition(
   if constant_name in isa_spec.mnemonics:
     result[0] = alpki_error
     result[1].error = translate(
-      31337,
+      31337_55989745352194,
       "'{constant_name}' shadows an instruction mnemonic",
       ("constant_name", constant_name),
     )
@@ -1486,7 +1469,9 @@ proc parse_const_definition(
   if constant_name in isa_spec.field_names:
     result[0] = alpki_error
     result[1].error = translate(
-      31337, "'{constant_name}' shadows a field name", ("constant_name", constant_name)
+      31337_55713027831095,
+      "'{constant_name}' shadows a field name",
+      ("constant_name", constant_name),
     )
     return
 
@@ -1512,7 +1497,7 @@ proc parse_const_definition(
         result[0] = alpki_error
         result[1].error = translate(
           31337_42442531119863,
-          "{constant_name} is already declared",
+          "'{constant_name}' is already declared",
           ("constant_name", constant_name),
         )
         return
@@ -1628,7 +1613,8 @@ proc parse_include_statement(
 
   if included_name.len == 0:
     result[0] = alpki_error
-    result[1].error = translate(31337, "Missing file name after 'include'")
+    result[1].error =
+      translate(31337_70819950923895, "Missing file name after 'include'")
     return
 
   normal_path = normalizedPath(normal_path).replace('\\', '/')
@@ -1750,7 +1736,6 @@ proc assembly_describe_top_file(
 
 proc assembly_start*(slice: StreamSlice, isa_spec: IsaSpec): SourceAssemblyContext =
   result.ir.isa_spec = isa_spec
-  result.ir.resolved_patterns[""] = InstructionDebranched()
   result.sources.add(SourceParseState(s: slice))
 
 proc assembly_start*(
@@ -1773,6 +1758,7 @@ proc create_ir_ctx_from_isa_spec*(isa_spec: IsaSpec): IrAssemblyContext =
 
 proc assemble_source_to_ir*(ctx: SourceAssemblyContext): IrAssemblyContext =
   var ctx = ctx
+  ctx.ir.resolved_patterns[""] = InstructionDebranched()
   ctx.ir.ir_arr.add(
     ImRepr(
       line: ctx.sources[^1].line,
@@ -1788,10 +1774,10 @@ proc assemble_source_to_ir*(ctx: SourceAssemblyContext): IrAssemblyContext =
       assembly_skip_line(ctx, false)
       while not ctx.sources[^1].s.finished():
         let lexer_tokens = block:
-          var s = ctx.sources[^1].s
-          stop_tokenization(s)
           get_lexer_tokens(
-            s, ctx.ir.isa_spec.line_comments, ctx.ir.isa_spec.block_comments
+            ctx.sources[^1].s.to_source_slice(),
+            ctx.ir.isa_spec.line_comments,
+            ctx.ir.isa_spec.block_comments,
           )
 
         block BLK_INNER:

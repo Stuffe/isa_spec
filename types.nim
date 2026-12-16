@@ -224,6 +224,7 @@ type LexerTokenKind* {.pure, size: uint64.sizeof.} = enum
 type LexerToken* = object
   kind*: LexerTokenKind
   text*: SourceSlice
+  num_value*: uint64
 
 type SyntaxKind* {.pure, size: uint8.sizeof.} = enum
   sk_fixed_identifier

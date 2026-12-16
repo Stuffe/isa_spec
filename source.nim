@@ -8,7 +8,10 @@ proc len*(s: SourceSlice): int32 =
   return s.finish - s.start
 
 proc `$`*(s: SourceSlice): string =
-  return shared_source[s.start ..< s.finish]
+  if s.finish <= s.start: return
+  let start  = max(0'i32, min(s.start, shared_source.high.int32))
+  let finish = max(start, min(s.finish - 1, shared_source.high.int32))
+  return shared_source[start..finish]
 
 proc `==`*(a: SourceSlice, b: SourceSlice): bool =
   if a.start == b.start and a.finish == b.finish:
