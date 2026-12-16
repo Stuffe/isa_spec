@@ -800,7 +800,7 @@ proc parse_instruction_syntax_part(
                 break
 
               # Relative address
-              if lexer_index + 1 >= lexer_tokens.len:
+              if lexer_index + 1 >= lexer_tokens.len or token_0.text[0] != '.':
                 if err_msg == "":
                   err_msg =
                     translate(31337_83023561541280, "Expected a label name here")
@@ -820,7 +820,11 @@ proc parse_instruction_syntax_part(
 
               op_value =
                 OperandValue(kind: ok_relative, offset: cast[int64](jump_distance))
-              op_name = OperandName(kind: tk_number, value: token_0.text)
+              op_name = OperandName(
+                kind: tk_number,
+                value:
+                  SourceSlice(start: token_0.text.start, finish: token_0.text.finish),
+              )
               ret.tokens.add(tk_number)
               ret.tokens.add(tk_number)
               break
@@ -1235,83 +1239,6 @@ type AssemblyLineParseResultKind = enum
 
 type AssemblyLineError = tuple[error_priority: int, error: string]
 
-proc parse_number_literal(
-    sources: var ParseContext, lexer_tokens: openArray[LexerToken], isa_spec: IsaSpec
-): (AssemblyLineParseResultKind, AssemblyLineError, tuple[value: uint64, size: uint64]) =
-  # Ex: U64 1234, U8 0x123
-  if lexer_tokens.len != 2 or lexer_tokens[0].kind != ltk_identifier or
-      lexer_tokens[1].kind != ltk_number:
-    result[0] = alpki_dont_care
-    return
-
-  let cp = checkpoint(sources[^1].s)
-  let (size_error, size, is_signed) = get_size(sources[^1].s)
-
-  var has_ws_after_size = false
-  if size_error == "":
-    let start_index = sources[^1].s.start
-    isa_spec.skip_whitespaces(sources[^1].s)
-    has_ws_after_size = sources[^1].s.start != start_index
-
-  let (number_error, number) = get_unsigned(sources[^1].s)
-  if size_error != "" and number_error != "":
-    sources[^1].s.restore(cp)
-    result[0] = alpki_dont_care
-    return
-
-  if size_error != "":
-    result[1] = (
-      int.high,
-      translate(
-        31337_45433710484419,
-        "Expected a size before the number, like: U64 {number}",
-        ("number", number),
-      ),
-    )
-    sources[^1].s.restore(cp)
-    result[0] = alpki_dont_care
-    return
-
-  if is_signed:
-    result[0] = alpki_error
-    result[1].error =
-      translate(31337_83649060120708, "Signed numbers are not supported")
-    return
-
-  if size mod 8 != 0 or size == 0:
-    result[0] = alpki_error
-    result[1].error = translate(
-      31337_67922577781529, "Only positive multiples of 8 bits are supported for now"
-    )
-    return
-
-  if not has_ws_after_size:
-    result[0] = alpki_error
-    result[1].error = translate(
-      31337_80097289956044,
-      "Expected some whitespace between the size and the number, like U{size} {number}",
-      ("size", size),
-      ("number", number),
-    )
-    return
-
-  if number_error != "":
-    result[1] = (
-      int.high,
-      translate(31337_60515742509356, "Expected a number after a size declaration"),
-    )
-    sources[^1].s.restore(cp)
-    result[0] = alpki_dont_care
-    return
-
-  var value = parse_unsigned(number).on_err:
-    result[0] = alpki_error
-    result[1].error = err
-    return
-
-  result[0] = alpki_success
-  result[2] = (value, size)
-
 proc parse_string_literal(
     sources: var ParseContext, lexer_tokens: openArray[LexerToken], isa_spec: IsaSpec
 ): (AssemblyLineParseResultKind, AssemblyLineError, string) =
@@ -1422,6 +1349,117 @@ proc parse_label_declaration(
 
   result[0] = alpki_success
   result[2] = (s_label, public)
+
+proc parse_labelled_number_literal_array(
+    sources: var ParseContext, lexer_tokens: openArray[LexerToken], isa_spec: IsaSpec
+): (
+  AssemblyLineParseResultKind,
+  AssemblyLineError,
+  tuple[label: tuple[name: SourceSlice, public: bool], bytes: seq[uint8]],
+) =
+  let cp = checkpoint(sources[^1].s)
+
+  var idx_token = 0
+  if (lexer_tokens.len >= 2 and lexer_tokens[1].text == ":") or
+      (lexer_tokens.len >= 3 and lexer_tokens[2].text == ":"):
+    if lexer_tokens[1].text == ":":
+      idx_token = 2
+    else:
+      idx_token = 3
+
+    let (r, err, label) =
+      parse_label_declaration(sources, lexer_tokens[0 ..< idx_token], isa_spec)
+    result[0] = r
+    result[1] = err
+    result[2].label = label
+    if lexer_tokens.len == idx_token:
+      return
+
+    if r != alpki_success:
+      sources[^1].s.restore(cp)
+      return
+
+    isa_spec.skip_whitespaces(sources[^1].s)
+
+  # Ex: U64 1234
+  # Ex: U16 0x123, 321
+  let (size_error, size, is_signed) = get_size(sources[^1].s)
+  if size_error != "":
+    result[1] = (
+      int.high,
+      translate(
+        31337_45433710484419,
+        translate(31337, "Expected a size before the number array, like: U64 1, 2, 3"),
+      ),
+    )
+    if result[2].label.name.len == 0:
+      sources[^1].s.restore(cp)
+      result[0] = alpki_dont_care
+    else:
+      result[0] = alpki_error
+
+    return
+
+  if is_signed:
+    result[0] = alpki_error
+    result[1].error =
+      translate(31337_83649060120708, "Signed number array is not supported")
+    return
+
+  let mask = uint64.high shr (64 - size)
+  while true:
+    isa_spec.skip_whitespaces(sources[^1].s)
+
+    let (number_error, number) = get_unsigned(sources[^1].s)
+    if number_error != "":
+      result[0] = alpki_error
+      result[1] = (
+        int.high,
+        translate(31337_60515742509356, "Expected only number literals in the array"),
+      )
+      return
+
+    if size mod 8 != 0 or size == 0:
+      result[0] = alpki_error
+      result[1].error = translate(
+        31337_67922577781529, "Only positive multiples of 8 bits are supported for now"
+      )
+      return
+
+    var value = parse_unsigned(number).on_err:
+      result[0] = alpki_error
+      result[1].error = err
+      return
+
+    if (value and mask) != value:
+      result[0] = alpki_error
+      result[1].error = translate(
+        31337,
+        "Literal {number} does not fit into {n}-bit number array",
+        ("number", number),
+        ("n", size),
+      )
+      return
+
+    case isa_spec.endianness
+    of end_little:
+      for i in 0 ..< size div 8:
+        result[2].bytes.add(cast[uint8](value))
+        value = value shr 8
+    of end_big:
+      for i in countdown(size div 8 - 1, 0):
+        result[2].bytes.add(cast[uint8](value shr (i * 8)))
+
+    isa_spec.skip_whitespaces(sources[^1].s)
+    if not matches(sources[^1].s, ',', tk = tk_separator):
+      break
+
+  if peek(sources[^1].s) notin {'\n', '\0'}:
+    result[0] = alpki_error
+    result[1].error = translate(31337, "Unrecognized text after number literal array")
+    return
+
+  result[0] = alpki_success
 
 proc parse_const_definition(
     sources: var ParseContext, lexer_tokens: openArray[LexerToken], isa_spec: IsaSpec
@@ -1718,7 +1756,7 @@ proc assembly_error(ctx: var SourceAssemblyContext, message: string) =
   ctx.sources[^1].has_error = true
   assembly_error(
     ctx.ir,
-    ctx.sources.len == 2,
+    ctx.sources.len <= 1,
     ctx.sources[^1].normal_path,
     ctx.sources[^1].line,
     message,
@@ -1785,43 +1823,6 @@ proc assemble_source_to_ir*(ctx: SourceAssemblyContext): IrAssemblyContext =
           let line = ctx.sources[^1].line
 
           block:
-            let (r, err, number) =
-              parse_number_literal(ctx.sources, lexer_tokens, ctx.ir.isa_spec)
-            case r
-            of alpki_dont_care:
-              if err.error_priority > best_err.error_priority:
-                best_err = err
-            of alpki_error:
-              assembly_error(ctx, err.error)
-              assembly_skip_line(ctx)
-              break BLK_INNER
-            of alpki_success:
-              let size = number.size
-              let mask = uint64.high shr (64 - size)
-              var value = number.value and mask
-              var bytes = newSeqOfCap[uint8](size div 8)
-              case ctx.ir.isa_spec.endianness
-              of end_little:
-                var i = size div 8
-                while i > 0:
-                  bytes.add(cast[uint8](value))
-                  value = value shr 8
-                  i -= 1
-              of end_big:
-                var i = size div 8 - 1
-                while true:
-                  bytes.add(cast[uint8](value shr (i * 8)))
-                  if i == 0:
-                    break
-                  i -= 1
-
-              ctx.ir.ir_arr.add(
-                ImRepr(line: line, kind: irk_number_literal, bytes: bytes)
-              )
-              assembly_skip_line(ctx, false)
-              break BLK_INNER
-
-          block:
             let (r, err, str) =
               parse_string_literal(ctx.sources, lexer_tokens, ctx.ir.isa_spec)
 
@@ -1883,6 +1884,35 @@ proc assemble_source_to_ir*(ctx: SourceAssemblyContext): IrAssemblyContext =
                   label_name: label.name,
                   label_public: label.public,
                 )
+              )
+              assembly_skip_line(ctx, false)
+              break BLK_INNER
+
+          block:
+            let (r, err, arr) = parse_labelled_number_literal_array(
+              ctx.sources, lexer_tokens, ctx.ir.isa_spec
+            )
+            case r
+            of alpki_dont_care:
+              if err.error_priority > best_err.error_priority:
+                best_err = err
+            of alpki_error:
+              assembly_error(ctx, err.error)
+              assembly_skip_line(ctx)
+              break BLK_INNER
+            of alpki_success:
+              if arr.label.name.len > 0:
+                ctx.ir.ir_arr.add(
+                  ImRepr(
+                    line: line,
+                    kind: irk_label,
+                    label_name: arr.label.name,
+                    label_public: arr.label.public,
+                  )
+                )
+
+              ctx.ir.ir_arr.add(
+                ImRepr(line: line, kind: irk_number_literal, bytes: arr.bytes)
               )
               assembly_skip_line(ctx, false)
               break BLK_INNER
@@ -2131,6 +2161,7 @@ proc estimate_labels(
               break BLK_INSTRUCTION
 
 proc assemble_ir_to_machine_code*(ctx: IrAssemblyContext): AssemblyResult =
+  const NUM_SENTINEL_INCLUDE = 2
   var ctx = ctx
   var ctx_sources = @[IrIncludeScope()]
 
@@ -2142,9 +2173,10 @@ proc assemble_ir_to_machine_code*(ctx: IrAssemblyContext): AssemblyResult =
   var resolved_label_prefixes: ResolvedLabelPrefixes
 
   for index_ir_arr, ir in ctx.ir_arr:
-    ctx.ret.line_info.add_line(
-      ctx_sources[^1].file, ctx.ret.machine_code.len, ir.line + 1
-    )
+    if ctx_sources.len >= NUM_SENTINEL_INCLUDE:
+      ctx.ret.line_info.add_line(
+        ctx_sources[^1].file, ctx.ret.machine_code.len, ir.line + 1
+      )
 
     case ir.kind
     of irk_number_literal, irk_string_literal:
@@ -2154,7 +2186,7 @@ proc assemble_ir_to_machine_code*(ctx: IrAssemblyContext): AssemblyResult =
       if pc > ir.pad_to_target:
         assembly_error(
           ctx,
-          ctx_sources.len == 2,
+          ctx_sources.len <= NUM_SENTINEL_INCLUDE,
           ctx_sources[^1].file,
           ir.line,
           translate(
@@ -2276,92 +2308,45 @@ proc assemble_ir_to_machine_code*(ctx: IrAssemblyContext): AssemblyResult =
         else:
           ctx_est.estimated_codes.peekFirst().delay -= 1
 
-      block BLK_INSTRUCTION:
-        for inst_idx in ctx.isa_spec.instruction_hashes.getOrDefault(lexer_hash):
-          let inst = ctx.isa_spec.instructions[inst_idx]
+      block BLK_ERROR_LOG:
+        block BLK_INSTRUCTION:
+          for inst_idx in ctx.isa_spec.instruction_hashes.getOrDefault(lexer_hash):
+            let inst = ctx.isa_spec.instructions[inst_idx]
 
-          var description = inst.description
+            var description = inst.description
 
-          # Patternized instructions may spawn multiple valid matches
-          for inst_res in parse_instruction(
-            ir.inst_tokens,
-            inst,
-            ctx.isa_spec,
-            ctx_sources[^1].defines,
-            ctx.resolved_patterns,
-          ):
-            # The de-patternized instruction failed to parse, the just extract the error message for report
-            if inst_res.is_err:
-              if inst_res.error_priority > best_err.error_priority:
-                best_err = (inst_res.error_priority, inst_res.error)
-              continue
-
-            var to_cease_search_on_error = false
-            for inst_debranched in inst.debranch():
-              let s_bits = inst_debranched.bit_pattern
-              var values = inst_res.values
-              var pattern_subs = inst_res.pattern_substitutions
-              let (err, bits) = get_bit_pattern(
-                s_bits, ctx.isa_spec, inst_debranched, values, pattern_subs
-              )
-              if err != "":
-                if int.high - 1 > best_err.error_priority:
-                  best_err = (int.high - 1, err)
+            # Patternized instructions may spawn multiple valid matches
+            for inst_res in parse_instruction(
+              ir.inst_tokens,
+              inst,
+              ctx.isa_spec,
+              ctx_sources[^1].defines,
+              ctx.resolved_patterns,
+            ):
+              # The de-patternized instruction failed to parse, the just extract the error message for report
+              if inst_res.is_err:
+                if inst_res.error_priority > best_err.error_priority:
+                  best_err = (inst_res.error_priority, inst_res.error)
                 continue
 
-              let ip = cast[uint64](ctx.ret.machine_code.len)
-              let inst_len = cast[uint64](bits.bit_length div 8)
-              if to_add_inst_len:
-                ctx_est.estimated_labels.correction += inst_len
-              var actualization = actualize_operand_values(
-                values,
-                bits,
-                ip,
-                ctx_sources[^1].labels,
-                ctx_est.estimated_labels,
-                prefix_unknown_label,
-                resolved_label_prefixes,
-              )
-              if to_add_inst_len:
-                ctx_est.estimated_labels.correction -= inst_len
-
-              to_cease_search_on_error =
-                to_cease_search_on_error or actualization.kind != oak_resolved
-
-              if actualization.kind == oak_unsized:
-                if ctx_est.estimated_labels.labels.len == 0:
-                  ctx_est.index_ir_arr = index_ir_arr
-                  ctx_est.sources = ctx_sources
-                  ctx_est.code_pointer = cast[uint64](ctx.ret.machine_code.len)
-                  ctx_est.estimated_labels.correction = 0
-                  ctx_est.prefix_unknown_label = prefix_unknown_label
-
-                estimate_labels(
-                  actualization.unknown_labels, resolved_label_prefixes, ctx_est, ctx
+              var to_cease_search_on_error = false
+              for inst_debranched in inst.debranch():
+                let s_bits = inst_debranched.bit_pattern
+                var values = inst_res.values
+                var pattern_subs = inst_res.pattern_substitutions
+                let (err, bits) = get_bit_pattern(
+                  s_bits, ctx.isa_spec, inst_debranched, values, pattern_subs
                 )
+                if err != "":
+                  if int.high - 1 > best_err.error_priority:
+                    best_err = (int.high - 1, err)
+                  continue
 
-                if actualization.unknown_labels.len != 0:
-                  best_err = (
-                    int.high,
-                    translate(
-                      31337_60631582636278,
-                      "Undefined label {name}",
-                      (
-                        "name",
-                        actualization.unknown_labels[0][prefix_unknown_label.len .. ^1],
-                      ),
-                    ),
-                  )
-                  break
-
-                if not to_add_inst_len:
-                  to_add_inst_len = true
-                  let len = ctx_est.estimated_codes.popFirst().len
-                  if len > 0:
-                    ctx_est.estimated_labels.correction -= len
-
-                ctx_est.estimated_labels.correction += inst_len
-                actualization = actualize_operand_values(
+                let ip = cast[uint64](ctx.ret.machine_code.len)
+                let inst_len = cast[uint64](bits.bit_length div 8)
+                if to_add_inst_len:
+                  ctx_est.estimated_labels.correction += inst_len
+                var actualization = actualize_operand_values(
                   values,
                   bits,
                   ip,
@@ -2370,7 +2355,76 @@ proc assemble_ir_to_machine_code*(ctx: IrAssemblyContext): AssemblyResult =
                   prefix_unknown_label,
                   resolved_label_prefixes,
                 )
-                assert actualization.kind != oak_unsized
+                if to_add_inst_len:
+                  ctx_est.estimated_labels.correction -= inst_len
+
+                to_cease_search_on_error =
+                  to_cease_search_on_error or actualization.kind != oak_resolved
+
+                if actualization.kind == oak_unsized:
+                  if ctx_est.estimated_labels.labels.len == 0:
+                    ctx_est.index_ir_arr = index_ir_arr
+                    ctx_est.sources = ctx_sources
+                    ctx_est.code_pointer = cast[uint64](ctx.ret.machine_code.len)
+                    ctx_est.estimated_labels.correction = 0
+                    ctx_est.prefix_unknown_label = prefix_unknown_label
+
+                  estimate_labels(
+                    actualization.unknown_labels, resolved_label_prefixes, ctx_est, ctx
+                  )
+
+                  if actualization.unknown_labels.len != 0:
+                    best_err = (
+                      int.high,
+                      translate(
+                        31337_60631582636278,
+                        "Undefined label {name}",
+                        (
+                          "name",
+                          actualization.unknown_labels[0][
+                            prefix_unknown_label.len .. ^1
+                          ],
+                        ),
+                      ),
+                    )
+                    break BLK_INSTRUCTION
+
+                  if not to_add_inst_len:
+                    to_add_inst_len = true
+                    let len = ctx_est.estimated_codes.popFirst().len
+                    if len > 0:
+                      ctx_est.estimated_labels.correction -= len
+
+                  ctx_est.estimated_labels.correction += inst_len
+                  actualization = actualize_operand_values(
+                    values,
+                    bits,
+                    ip,
+                    ctx_sources[^1].labels,
+                    ctx_est.estimated_labels,
+                    prefix_unknown_label,
+                    resolved_label_prefixes,
+                  )
+                  assert actualization.kind != oak_unsized
+                  if actualization.kind in {oak_private_label, oak_undefined_label}:
+                    let msg =
+                      if actualization.kind == oak_private_label:
+                        translate(
+                          31337_59248806788382,
+                          "Cannot reference private label {name}",
+                          ("name", actualization.private_label),
+                        )
+                      else:
+                        translate(
+                          31337_60631582636278,
+                          "Undefined label {name}",
+                          ("name", actualization.undefined_label),
+                        )
+                    best_err = (int.high, msg)
+                    break BLK_INSTRUCTION
+
+                  ctx_est.estimated_labels.correction -= inst_len
+
                 if actualization.kind in {oak_private_label, oak_undefined_label}:
                   let msg =
                     if actualization.kind == oak_private_label:
@@ -2388,85 +2442,67 @@ proc assemble_ir_to_machine_code*(ctx: IrAssemblyContext): AssemblyResult =
                   best_err = (int.high, msg)
                   break BLK_INSTRUCTION
 
-                ctx_est.estimated_labels.correction -= inst_len
-
-              if actualization.kind in {oak_private_label, oak_undefined_label}:
-                let msg =
-                  if actualization.kind == oak_private_label:
-                    translate(
-                      31337_59248806788382,
-                      "Cannot reference private label {name}",
-                      ("name", actualization.private_label),
+                let (error, words) =
+                  if actualization.kind == oak_resolved:
+                    assemble_instruction(
+                      inst_debranched, bits, actualization.resolved_values, ip
                     )
                   else:
-                    translate(
-                      31337_60631582636278,
-                      "Undefined label {name}",
-                      ("name", actualization.undefined_label),
+                    assemble_instruction(
+                      inst_debranched, bits, actualization.estimated_values, ip
                     )
-                best_err = (int.high, msg)
-                break BLK_INSTRUCTION
+                if error != "":
+                  best_err = (int.high, error)
+                  continue
 
-              let (error, words) =
-                if actualization.kind == oak_resolved:
-                  assemble_instruction(
-                    inst_debranched, bits, actualization.resolved_values, ip
-                  )
-                else:
-                  assemble_instruction(
-                    inst_debranched, bits, actualization.estimated_values, ip
-                  )
-              if error != "":
-                best_err = (int.high, error)
-                continue
+                instruction_count += 1
 
-              instruction_count += 1
-
-              ctx.ret.machine_code.write_bytes(
-                words, ip, inst_len, ctx.isa_spec.endianness
-              )
-
-              # If the instruction can be sized, emit wrongly generated machine code for alignment
-              # When all needed labels are known, the instruction can be assembled again
-              if to_cease_search_on_error:
-                unresolved_instructions.add(
-                  (
-                    inst_debranched,
-                    bits,
-                    values,
-                    ip,
-                    ctx_sources.len == 2,
-                    ctx_sources[^1].file,
-                    ir.line,
-                  )
+                ctx.ret.machine_code.write_bytes(
+                  words, ip, inst_len, ctx.isa_spec.endianness
                 )
 
-              if to_add_inst_len:
-                ctx_est.estimated_labels.correction += inst_len
-
-              if ctx_sources.len < 2:
-                var op_index = 0
-                for part in inst_debranched.syntax:
-                  if part.kind != sk_field:
-                    continue
-
-                  let name = inst_res.names[op_index]
-                  op_index += 1
-
-                  description = description.replace(
-                    "%" & part.text,
-                    "[color_weak=#{" & $name.kind & "}]" & $name.value & "[/color_weak]",
+                # If the instruction can be sized, emit wrongly generated machine code for alignment
+                # When all needed labels are known, the instruction can be assembled again
+                if to_cease_search_on_error:
+                  unresolved_instructions.add(
+                    (
+                      inst_debranched,
+                      bits,
+                      values,
+                      ip,
+                      ctx_sources.len <= NUM_SENTINEL_INCLUDE,
+                      ctx_sources[^1].file,
+                      ir.line,
+                    )
                   )
 
-                assembly_describe_top_file(ctx, ir.line, description)
-              break BLK_INSTRUCTION
+                if to_add_inst_len:
+                  ctx_est.estimated_labels.correction += inst_len
 
-            if to_cease_search_on_error:
-              break
+                if ctx_sources.len <= NUM_SENTINEL_INCLUDE:
+                  var op_index = 0
+                  for part in inst_debranched.syntax:
+                    if part.kind != sk_field:
+                      continue
+
+                    let name = inst_res.names[op_index]
+                    op_index += 1
+
+                    description = description.replace(
+                      "%" & part.text,
+                      "[color_weak=#{" & $name.kind & "}]" & $name.value &
+                        "[/color_weak]",
+                    )
+
+                  assembly_describe_top_file(ctx, ir.line, description)
+                break BLK_ERROR_LOG
+
+              if to_cease_search_on_error:
+                break BLK_ERROR_LOG
 
         assembly_error(
           ctx,
-          ctx_sources.len == 2,
+          ctx_sources.len <= NUM_SENTINEL_INCLUDE,
           ctx_sources[^1].file,
           ir.line,
           if best_err.error != "":

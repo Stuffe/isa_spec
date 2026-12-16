@@ -2157,6 +2157,8 @@ proc parse_instruction_def(
           skip(s)
           let operand_name = get_identifier(s, tk = tk_field_ref)
           if operand_name.len != 0:
+            description.add('%')
+            description.add($operand_name)
             continue
 
           s.restore(cp)
