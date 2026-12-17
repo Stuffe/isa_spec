@@ -1389,7 +1389,7 @@ proc parse_labelled_number_literal_array(
       int.high,
       translate(
         31337_45433710484419,
-        translate(31337, "Expected a size before the number array, like: U64 1, 2, 3"),
+        translate(31337_14433404073492, "Expected a size before the number array, like: U64 1, 2, 3"),
       ),
     )
     if result[2].label.name.len == 0:
@@ -1434,7 +1434,7 @@ proc parse_labelled_number_literal_array(
     if (value and mask) != value:
       result[0] = alpki_error
       result[1].error = translate(
-        31337,
+        31337_35186941248196,
         "Literal {number} does not fit into {n}-bit number array",
         ("number", number),
         ("n", size),
@@ -1456,7 +1456,7 @@ proc parse_labelled_number_literal_array(
 
   if peek(sources[^1].s) notin {'\n', '\0'}:
     result[0] = alpki_error
-    result[1].error = translate(31337, "Unrecognized text after number literal array")
+    result[1].error = translate(31337_72597277975229, "Unrecognized text after number literal array")
     return
 
   result[0] = alpki_success

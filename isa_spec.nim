@@ -1951,7 +1951,7 @@ proc parse_virtual_operands[T: InstructionUnbranched | InstructionDebranched](
     skip_whitespaces(s)
     expect(
       matches(s, '\n', tk = tk_whitespace),
-      translate(31337_20574862674671, "Expected newline after virtual field"),
+      translate(31337_20574862674671, "Expected newline after virtual operand"),
     )
 
     if expr.is_pc_rel(is_labels):
@@ -1997,7 +1997,7 @@ proc parse_assertions[T: InstructionUnbranched | InstructionDebranched](
     skip_whitespaces(s)
     expect(
       matches(s, '\n', tk = tk_whitespace),
-      translate(31337_20574862674671, "Expected newline after virtual field"),
+      translate(31337_20574862674671, "Expected newline after virtual operand"),
     )
 
     inst.asserts.add(Assertion(exp: expr, msg: msg))
