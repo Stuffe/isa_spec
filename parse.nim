@@ -79,7 +79,10 @@ proc new_stream_slice*(
     clear_global_string()
 
   let old_len = shared_source.len
-  shared_source.add(source)
+  for c in source:
+    if c == '\0':
+      break
+    shared_source.add(c)
   result = StreamSlice(start: old_len, finish: shared_source.len)
   if with_tokens:
     result.tokens = new((int32, seq[Token]))
