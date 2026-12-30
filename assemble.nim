@@ -1389,7 +1389,10 @@ proc parse_labelled_number_literal_array(
       int.high,
       translate(
         31337_45433710484419,
-        translate(31337_14433404073492, "Expected a size before the number array, like: U64 1, 2, 3"),
+        translate(
+          31337_14433404073492,
+          "Expected a size before the number array, like: U64 1, 2, 3",
+        ),
       ),
     )
     if result[2].label.name.len == 0:
@@ -1406,6 +1409,14 @@ proc parse_labelled_number_literal_array(
       translate(31337_83649060120708, "Signed number array is not supported")
     return
 
+  if size mod 8 != 0 or size == 0 or size > 64:
+    result[0] = alpki_error
+    result[1].error = translate(
+      31337_67922577781529,
+      "Only multiples of 8 bits, up to 64, are supported, like U8, U24, U64",
+    )
+    return
+
   let mask = uint64.high shr (64 - size)
   while true:
     isa_spec.skip_whitespaces(sources[^1].s)
@@ -1413,17 +1424,8 @@ proc parse_labelled_number_literal_array(
     let (number_error, number) = get_unsigned(sources[^1].s)
     if number_error != "":
       result[0] = alpki_error
-      result[1] = (
-        int.high,
-        translate(31337_60515742509356, "Expected only number literals in the array"),
-      )
-      return
-
-    if size mod 8 != 0 or size == 0:
-      result[0] = alpki_error
-      result[1].error = translate(
-        31337_67922577781529, "Only positive multiples of 8 bits are supported for now"
-      )
+      result[1] =
+        (int.high, translate(31337_60515742509356, "Failed to parse number literal"))
       return
 
     var value = parse_unsigned(number).on_err:
@@ -1433,12 +1435,20 @@ proc parse_labelled_number_literal_array(
 
     if (value and mask) != value:
       result[0] = alpki_error
-      result[1].error = translate(
-        31337_35186941248196,
-        "Literal {number} does not fit into {n}-bit number array",
-        ("number", number),
-        ("n", size),
-      )
+      if lexer_tokens.len - idx_token == 2:
+        result[1].error = translate(
+          31337,
+          "Literal {number} does not fit into {n}-bit number",
+          ("number", number),
+          ("n", size),
+        )
+      else:
+        result[1].error = translate(
+          31337_35186941248196,
+          "Literal {number} does not fit into {n}-bit number array",
+          ("number", number),
+          ("n", size),
+        )
       return
 
     case isa_spec.endianness
@@ -1456,7 +1466,8 @@ proc parse_labelled_number_literal_array(
 
   if peek(sources[^1].s) notin {'\n', '\0'}:
     result[0] = alpki_error
-    result[1].error = translate(31337_72597277975229, "Unrecognized text after number literal array")
+    result[1].error =
+      translate(31337_72597277975229, "Unrecognized text after number literal array")
     return
 
   result[0] = alpki_success
@@ -1572,7 +1583,7 @@ proc parse_const_definition(
     )
     return
 
-  let field_or_another_constant_name = $get_identifier(sources[^1].s, tk = tk_const)
+  let field_or_another_constant_name = $get_field_identifier(sources[^1].s, tk = tk_const)
   let (constant_kind, defined_value) = sources[^1].defines.getOrDefault(
     field_or_another_constant_name, (fk_label, DefineValue())
   )
@@ -1595,7 +1606,7 @@ proc parse_const_definition(
 
   result[0] = alpki_error
   result[1].error = translate(
-    31337_90294506138532, "Definition value must be either a number or a field"
+    31337_90294506138532, "Definition value must be either a number, a field or another constant"
   )
 
 proc parse_include_statement(
@@ -1626,30 +1637,35 @@ proc parse_include_statement(
   isa_spec.skip_whitespaces(sources[^1].s)
 
   var normal_path = sources[^1].dir_path
+  normal_path.add('/')
+
   var included_name: SourceSlice
+  included_name.start = cast[int32](sources[^1].s.start)
+
+  var is_slash = true
   var included_name_valid = true
-  var included_name_next_start = sources[^1].s.start
-  var included_name_next_valid = true
   while peek(sources[^1].s) in PATH_CHARS:
     let ch = read(sources[^1].s, tk = tk_string)
+    if is_slash:
+      if ch == '/':
+        continue
+
+      is_slash = false
+      included_name.start = cast[int32](sources[^1].s.start - 1)
+      included_name_valid = true
+
     normal_path.add(ch)
-
     if ch == '/':
-      if sources[^1].s.start - 1 != included_name_next_start:
-        included_name.start = cast[int32](included_name_next_start)
-        included_name.finish = cast[int32](sources[^1].s.start - 1)
-        included_name_valid = included_name_next_valid
-      included_name_next_start = sources[^1].s.start
-      included_name_next_valid = true
-    elif ch notin NAME_CHARS:
-      included_name_next_valid = false
+      is_slash = true
+      included_name_valid = false
+      continue
 
-  if sources[^1].s.start - 1 != included_name_next_start:
-    included_name.start = cast[int32](included_name_next_start)
-    included_name.finish = cast[int32](sources[^1].s.start)
-    included_name_valid = included_name_next_valid
+    if ch notin NAME_CHARS:
+      included_name_valid = false
 
-  if included_name.len == 0:
+  included_name.finish = cast[int32](sources[^1].s.start)
+
+  if included_name.len == 0 or is_slash:
     result[0] = alpki_error
     result[1].error =
       translate(31337_70819950923895, "Missing file name after 'include'")
