@@ -1417,6 +1417,12 @@ proc parse_labelled_number_literal_array(
     )
     return
 
+  if lexer_tokens.len - idx_token < 2:
+    result[0] = alpki_error
+    result[1] =
+      (int.high, translate(31337_60515742509356, "Failed to parse number literal"))
+    return
+
   let mask = uint64.high shr (64 - size)
   while true:
     isa_spec.skip_whitespaces(sources[^1].s)
@@ -1437,7 +1443,7 @@ proc parse_labelled_number_literal_array(
       result[0] = alpki_error
       if lexer_tokens.len - idx_token == 2:
         result[1].error = translate(
-          31337,
+          31337_50556886530097,
           "Literal {number} does not fit into {n}-bit number",
           ("number", number),
           ("n", size),
@@ -1583,7 +1589,8 @@ proc parse_const_definition(
     )
     return
 
-  let field_or_another_constant_name = $get_field_identifier(sources[^1].s, tk = tk_const)
+  let field_or_another_constant_name =
+    $get_field_identifier(sources[^1].s, tk = tk_const)
   let (constant_kind, defined_value) = sources[^1].defines.getOrDefault(
     field_or_another_constant_name, (fk_label, DefineValue())
   )
@@ -1606,7 +1613,8 @@ proc parse_const_definition(
 
   result[0] = alpki_error
   result[1].error = translate(
-    31337_90294506138532, "Definition value must be either a number, a field or another constant"
+    31337_90294506138532,
+    "Definition value must be either a number, a field or another constant",
   )
 
 proc parse_include_statement(
