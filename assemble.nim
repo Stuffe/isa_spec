@@ -1388,11 +1388,8 @@ proc parse_labelled_number_literal_array(
     result[1] = (
       int.high,
       translate(
-        31337_45433710484419,
-        translate(
-          31337_14433404073492,
-          "Expected a size before the number array, like: U64 1, 2, 3",
-        ),
+        31337_14433404073492,
+        "Expected a size before the number array, like: U64 1, 2, 3",
       ),
     )
     if result[2].label.name.len == 0:
